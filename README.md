@@ -51,6 +51,8 @@ scripts/stack.sh init
 #    front/dify/make-env.sh --update を実行する(Dify の .env は make-env.sh が作る物で、直接直しても戻る)
 
 # 2. 配信(GPU)。重みを取得してから、1 つずつ起動する
+#    x86_64 の独立 GPU の機体では、先に機体別の設定一式を書き込む(H200 1 枚なら h200-1gpu。backend/serve/README.md)
+#    backend/serve/scripts/use-preset.sh h200-1gpu
 backend/serve/scripts/fetch-models.sh
 backend/serve/scripts/up-serial.sh
 
@@ -101,7 +103,7 @@ scripts/stack.sh check
 配信層を除く 6 層は、起動して通しで確かめてある。ゲートウェイ経由の生成・判定・埋め込み・リランク、キーの権限と上限、台帳、監視と死活監視、Langfuse、Dify、オフライン評価、最適化の 1 周、データの引き継ぎがその範囲である。
 
 - **配信層の起動**: 設定の検証だけで、起動は確かめていない。
-- **x86_64 の機体**: イメージの digest が x86_64 でも取れるか、チャット用の vLLM のイメージの版は確かめていない。
+- **x86_64 の機体**: 固定したイメージはすべて x86_64 版を含み、ジョブの依存も x86_64 用がそろうことを確かめた。H200 1 枚向けの設定一式(`backend/serve/presets/h200-1gpu.preset`)もある。x86_64 の機体での起動は確かめていない。
 - **Dify のトレースの中身**: Dify 1.17.1 では、Langfuse に届く会話のトレースに検索・LLM の観測が入らない。観測を使う grounding 採点はこのため動かない。
 - **Docker のアドレス帯**: 機体の Docker の既定のアドレス帯が尽きていると、Dify の網を作れない。`front/dify/compose.subnets.yaml` を重ねると避けられる。
 - **未実行のジョブ**: 検索設定の最適化(Optuna)と、ナレッジの埋め込み直しを伴う引き継ぎは、実行していない。

@@ -5,7 +5,7 @@
 #           共有して gpu-memory-utilization の合計で配分する。独立 GPU の機体では GPU ごとに
 #           メモリが分かれるので、サービスを GPU に振り分け、util は「その GPU の中での割合」になる。
 # 使い方:   docker compose --env-file .env -f compose.yaml -f compose.gpu-ids.yaml config
-#           (scripts/up-serial.sh では EXTRA_COMPOSE=compose.gpu-ids.yaml を付ける)
+#           (scripts/up-serial.sh と scripts/stack.sh は、.env が GPU_MEMORY_MODE=discrete なら自動で重ねる)
 #           GPU 番号は nvidia-smi -L の番号。複数枚はカンマ区切り("0,1")にし、
 #           テンソル並列は VLLM_CHAT_EXTRA_ARGS に --tensor-parallel-size 2 を足す。
 # 注意:     同じ GPU に複数のサービスを載せる時は、その GPU の上での util の合計を 0.90 以下にする。

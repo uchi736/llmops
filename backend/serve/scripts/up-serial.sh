@@ -11,14 +11,16 @@
 #     scripts/up-serial.sh vllm-embed vllm-rerank    # 指定したものだけ(指定した順)
 #     scripts/up-serial.sh vllm-judge                # 判定モデル(profile judge)を足す
 #     DRY_RUN=1 scripts/up-serial.sh                 # 起動せず、判定と予定だけ表示
-#     EXTRA_COMPOSE=compose.gpu-ids.yaml scripts/up-serial.sh   # 独立 GPU の機体
+#     (独立 GPU の機体は .env の GPU_MEMORY_MODE=discrete だけでよい。compose.gpu-ids.yaml は自動で重ねる)
 #
 #   環境変数(シェル > .env > 既定):
 #     ENV_FILE              既定 ./.env
 #     EXTRA_COMPOSE         重ねる compose ファイル(空白区切り)
-#     GPU_MEMORY_MODE       unified(既定。合計と空きを確かめる)/ discrete(確かめない)
+#     GPU_MEMORY_MODE       unified(既定。機体全体の util 合計と空きメモリを確かめる)
+#                           discrete(GPU ごとの util 合計と、nvidia-smi で見た GPU の空きを確かめる)
+#     DISCRETE_UTIL_CEILING discrete のときの、同じ GPU の上の util 合計の上限(既定 0.90)
 #     GPU_UTIL_CEILING      unified のときの util 合計の上限(既定 0.70)
-#     UP_FREE_MARGIN_GB     unified のとき、util×総メモリ に足す余裕(既定 6 GB)
+#     UP_FREE_MARGIN_GB     util×総メモリ(discrete ではその GPU の総量)に足す余裕(既定 6 GB)
 #     UP_TIMEOUT_CHAT_SEC   チャット・判定の /health 待ちの上限(既定 2400 秒)
 #     UP_TIMEOUT_POOL_SEC   埋め込み・リランカーの /health 待ちの上限(既定 600 秒)
 #     UP_SETTLE_SEC         1 つ上がってから次を起動するまでの間(既定 15 秒)
@@ -35,12 +37,19 @@ ENV_FILE="${ENV_FILE:-./.env}"
 [ -f "$ENV_FILE" ] || die "$ENV_FILE が無い。cp .env.example .env として値を入れる"
 export ENV_FILE
 
+MODE="$(env_get GPU_MEMORY_MODE unified)"
+case "$MODE" in unified|discrete) ;; *) die "GPU_MEMORY_MODE は unified か discrete(今は ${MODE})" ;; esac
+
 DC=(docker compose --env-file "$ENV_FILE" -f compose.yaml)
+# discrete では GPU の振り分け(compose.gpu-ids.yaml)を必ず重ねる。重ね忘れると全サービスが全 GPU を取りに行く
+if [ "$MODE" = discrete ] && [[ " ${EXTRA_COMPOSE:-} " != *" compose.gpu-ids.yaml "* ]]; then
+  DC+=(-f compose.gpu-ids.yaml)
+fi
 for f in ${EXTRA_COMPOSE:-}; do DC+=(-f "$f"); done
 DC+=(--profile judge)   # 名前で指定したサービスだけが起動するので、judge を足しても勝手には上がらない
 
-MODE="$(env_get GPU_MEMORY_MODE unified)"
 CEIL="$(env_get GPU_UTIL_CEILING 0.70)"
+DCEIL="$(env_get DISCRETE_UTIL_CEILING 0.90)"
 MARGIN="$(env_get UP_FREE_MARGIN_GB 6)"
 T_CHAT="$(env_get UP_TIMEOUT_CHAT_SEC 2400)"
 T_POOL="$(env_get UP_TIMEOUT_POOL_SEC 600)"
@@ -71,6 +80,38 @@ running_svcs() { "${DC[@]}" ps --status running --services 2>/dev/null || true; 
 is_healthy() { "${DC[@]}" exec -T "$1" python3 -c "$PROBE" >/dev/null 2>&1; }
 
 timeout_of() { case "$1" in vllm-chat|vllm-judge) echo "$T_CHAT" ;; *) echo "$T_POOL" ;; esac; }
+
+# discrete のときの GPU 番号(compose.gpu-ids.yaml の既定と同じ)
+gpu_ids_of() {
+  case "$1" in
+    vllm-chat)   env_get VLLM_CHAT_GPU_IDS 0 ;;
+    vllm-embed)  env_get VLLM_EMBED_GPU_IDS 1 ;;
+    vllm-rerank) env_get VLLM_RERANK_GPU_IDS 1 ;;
+    vllm-judge)  env_get VLLM_JUDGE_GPU_IDS 2 ;;
+  esac
+}
+
+# discrete: 起動するサービスの GPU ごとに、空き(nvidia-smi)が util × その GPU の総量 + 余裕 以上あるか。
+# vLLM は起動時にこの量を一度に確保しに行き、足りないと起動に失敗する。nvidia-smi が無ければ確かめない
+check_gpu_free() {
+  local svc="$1" u="$2" g line total free need ok=0
+  command -v nvidia-smi >/dev/null 2>&1 || { info "$svc: nvidia-smi が無いので GPU の空きは確かめない"; return 0; }
+  for g in $(gpu_ids_of "$svc" | tr ',' ' '); do
+    line="$(nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader,nounits -i "$g" 2>/dev/null | head -n 1)" \
+      || die "$svc: GPU ${g} が見つからない(nvidia-smi -L で番号を確かめ、*_GPU_IDS を直す)"
+    [ -n "$line" ] || die "$svc: GPU ${g} が見つからない(nvidia-smi -L で番号を確かめ、*_GPU_IDS を直す)"
+    total="$(echo "$line" | awk -F', *' '{print $1}')"; free="$(echo "$line" | awk -F', *' '{print $2}')"
+    case "$total$free" in *[!0-9]*|'') info "$svc: GPU ${g} のメモリ量を nvidia-smi が返さない(${line})。空きは確かめない"; continue ;; esac
+    need="$(awk -v u="$u" -v t="$total" -v m="$MARGIN" 'BEGIN { printf "%d", u * t + m * 1024 + 0.999 }')"
+    info "$svc: GPU ${g} の空き $(( free / 1024 ))G / 総量 $(( total / 1024 ))G、必要の目安 $(( need / 1024 ))G(util ${u})"
+    if [ "$free" -lt "$need" ]; then
+      ok=1
+      info "$svc: GPU ${g} の空きが足りない。この GPU で動いている他の処理を nvidia-smi で確かめる"
+    fi
+  done
+  if [ "$ok" -ne 0 ] && [ "$DRY" != 1 ] && [ "${FORCE:-0}" != 1 ]; then die "$svc: GPU の空きが足りないので起動しない(FORCE=1 で確かめずに起動)"; fi
+  return 0
+}
 
 wait_health() {
   local svc="$1" limit="$2" start now el cid st rc pol last_report=0
@@ -129,6 +170,22 @@ if [ "$MODE" = unified ]; then
   fi
 fi
 
+# discrete: GPU ごとに、その GPU に載る(稼働中 + 起動予定の)サービスの util を合計する
+if [ "$MODE" = discrete ]; then
+  declare -A GSUM=()
+  for s in "${!COUNTED[@]}"; do
+    for g in $(gpu_ids_of "$s" | tr ',' ' '); do
+      GSUM[$g]="$(awk -v a="${GSUM[$g]:-0}" -v b="${UTIL[$s]}" 'BEGIN { printf "%.2f", a + b }')"
+    done
+  done
+  for g in "${!GSUM[@]}"; do
+    info "GPU ${g}: util 合計 ${GSUM[$g]}(上限 ${DCEIL})"
+    if awk -v a="${GSUM[$g]}" -v b="$DCEIL" 'BEGIN { exit !(a > b + 1e-9) }'; then
+      die "GPU ${g} の util の合計 ${GSUM[$g]} が上限 ${DCEIL} を超える。*_GPU_UTIL を下げるか *_GPU_IDS で別の GPU に振り分ける"
+    fi
+  done
+fi
+
 # ---- 1 つずつ起動 ----------------------------------------------------------
 i=0
 for svc in "${SVCS[@]}"; do
@@ -156,6 +213,8 @@ for svc in "${SVCS[@]}"; do
         fi
         die "$svc: 空きメモリが足りない。GPU を使う他の処理を止めてから再実行する"
       fi
+    else
+      check_gpu_free "$svc" "$u"
     fi
     if [ "$DRY" = 1 ]; then
       info "$svc: (DRY_RUN)ここで起動し、/health が 200 になるまで最大 $(timeout_of "$svc") 秒待つ"

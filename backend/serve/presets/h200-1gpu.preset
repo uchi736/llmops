@@ -1,0 +1,37 @@
+# H200(141GB)1 枚・x86_64 の機体向けの設定一式。
+#
+# いつ使う: 配信層を H200 1 枚の機体に立てる時。scripts/stack.sh init の後、起動の前に 1 回。
+# 使い方:   backend/serve/scripts/use-preset.sh h200-1gpu
+#           (下の値を backend/serve/.env に書き込む。元の .env は .env.bak-<日時> に残す)
+# 中身:     4 つ(チャット・埋め込み・リランカー・判定)を同じ GPU 0 番に載せる。
+#           util は「その GPU のメモリ(141GB)に対する割合」で、合計 0.80(上限 0.90)。
+#             チャット 0.40(約 56GB。fp8 の重み約 26GB + KV キャッシュ)
+#             判定     0.30(約 42GB。profile judge を起動した時だけ使う)
+#             埋め込み 0.05 / リランカー 0.05(各約 7GB)
+# 前提:     NVIDIA ドライバ 580 系以上(CUDA 13 系のイメージのため)。
+#           ドライバが 570 系以下で上がらない時は、VLLM_IMAGE_CHAT を下の cu129 版に替える。
+
+GPU_MEMORY_MODE=discrete
+DISCRETE_UTIL_CEILING=0.90
+
+# ---- イメージ(x86_64 と arm64 の両方を含む digest に固定) ---------------------
+# チャット・判定: 公式 vLLM 0.32.0(transformers 5.19.0、Gemma 4 のモデル定義と tool-call-parser gemma4 を含む)
+VLLM_IMAGE_CHAT=vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+# 古いドライバ向け(CUDA 12.9): vllm/vllm-openai:v0.32.0-cu129@sha256:bc0445dac61accbf1c3b17fbb524a71eee0b1b32f55ba45952095e3be8991c3f
+VLLM_IMAGE_JUDGE=
+# 埋め込み・リランカー: NGC の vLLM 25.12(統合メモリの機体と同じ digest。x86_64 版を含む)
+VLLM_IMAGE_POOL=nvcr.io/nvidia/vllm:25.12.post1-py3@sha256:19a3cff5116bae8b6bdc00b868c5da4d68dcb4fb7a478843af045a1bc017b2d3
+VLLM_RERANK_TASK_ARGS="--task score"
+
+# ---- GPU の割り当て(すべて 0 番) -----------------------------------------------
+VLLM_CHAT_GPU_IDS=0
+VLLM_EMBED_GPU_IDS=0
+VLLM_RERANK_GPU_IDS=0
+VLLM_JUDGE_GPU_IDS=0
+VLLM_CHAT_GPU_UTIL=0.40
+VLLM_JUDGE_GPU_UTIL=0.30
+VLLM_EMBED_GPU_UTIL=0.05
+VLLM_RERANK_GPU_UTIL=0.05
+
+# 独立 GPU の機体では特権は要らない。特権にすると device_ids に関係なく全 GPU が見えてしまう
+VLLM_PRIVILEGED=false

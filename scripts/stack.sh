@@ -39,7 +39,8 @@ dc() { # dc <層> <compose の引数...>
     ledger)     (cd "$ROOT/backend/ledger" && docker compose --env-file .env -f compose.yaml "$@") ;;
     monitoring) local o=(); [ "$(envval "$ROOT/backend/monitoring/.env" MONITORING_PROBE_FRONT)" = 1 ] && o=(-f compose.probe-front.yaml)
                 (cd "$ROOT/backend/monitoring" && docker compose --env-file .env -f compose.yaml "${o[@]}" "$@") ;;
-    serve)      (cd "$ROOT/backend/serve" && docker compose --env-file .env -f compose.yaml "$@") ;;
+    serve)      local o=(); [ "$(envval "$ROOT/backend/serve/.env" GPU_MEMORY_MODE)" = discrete ] && o=(-f compose.gpu-ids.yaml)
+                (cd "$ROOT/backend/serve" && docker compose --env-file .env -f compose.yaml "${o[@]}" "$@") ;;
     langfuse)   local o=(); [ "$SAME" = 1 ] && o=(-f compose.backend-net.yaml)
                 (cd "$ROOT/front/langfuse" && docker compose --env-file .env -f compose.yaml "${o[@]}" "$@") ;;
     jobs)       local o=(); [ "$SAME" = 1 ] && o=(-f compose.backend-net.yaml)

@@ -21,6 +21,7 @@
 |---|---|---|---|
 | イメージの用意 | 導入時、vLLM の版を替える時 | チャット用は機体のアーキテクチャごとに別のイメージが要る | 「イメージの用意」 |
 | .env の作成 | 導入時 | ポート・GPU の配分・モデルの版を機体に合わせる | `install -m 600 .env.example .env` して直す(「設定」) |
+| 機体別の一式の書き込み | 導入時(x86_64 の独立 GPU の機体など) | イメージ・GPU の割り当て・util をまとめて替える | `scripts/use-preset.sh <名前>`(「機体別の設定一式」) |
 | モデルの取得 | 導入時、モデルや版を替える時 | 実行時はオフラインで、取得済みの重みしか読めない | `scripts/fetch-models.sh`(「モデルの取得」) |
 | 起動 | 初回、機体の再起動後、止めたサービスを戻す時 | 同時に cold-start するとメモリが足りなくなる | `scripts/up-serial.sh`(「起動」) |
 | 確認 | 起動後、設定を変えた後、「応答が止まった」と言われた時 | /health が 200 でも生成だけ止まることがある | `scripts/smoke.sh`(「確認」) |
@@ -91,14 +92,17 @@ git checkout 6e47fa01af6830c5849a7943cc11cebf78c71fc9
 
 ### x86_64(独立 GPU の機体)
 
-| 用途 | イメージ | 状態 |
+| 用途 | イメージ | 確認したこと |
 |---|---|---|
-| チャット | 公式 `vllm/vllm-openai` のうち、Gemma 4 と transformers 5 系に対応した版 | **版は要確認** |
-| 埋め込み・リランカー | `nvcr.io/nvidia/vllm:25.12.post1-py3` の x86_64 版、またはチャットと同じ公式版 | **要確認** |
+| チャット・判定 | `vllm/vllm-openai:v0.32.0@sha256:befccf0e…`(CUDA 13.0) | digest は x86_64 と arm64 を含む。中身に Gemma 4 のモデル定義(`Gemma4ForConditionalGeneration`)、`gemma4` ツール解析器、transformers 5.19.0 があり、使う起動の引数はすべて定義されている |
+| チャット・判定(古いドライバ向け) | `vllm/vllm-openai:v0.32.0-cu129@sha256:bc0445da…`(CUDA 12.9) | 同じ版の CUDA 12.9 版。NVIDIA ドライバが 570 系以下の時に使う |
+| 埋め込み・リランカー | `nvcr.io/nvidia/vllm:25.12.post1-py3@sha256:19a3cff5…`(統合メモリの機体と同じ digest) | digest は x86_64 と arm64 を含む。起動の引数は統合メモリの機体と同じ |
 
-チャット用の版を選ぶ条件: (1) Gemma 4 のモデル定義(`Gemma4ForConditionalGeneration`)を持つ、(2) `--tool-call-parser gemma4` が使える、(3) transformers 5 系を同梱する、(4) `--quantization fp8` と `--kv-cache-dtype fp8`、`--no-async-scheduling` が使える。決めたら `タグ@sha256:…` の形で `.env` に書く。
+完全な digest は `presets/h200-1gpu.preset` に書いてある。ホストの NVIDIA ドライバは 580 系以上を推奨する(CUDA 13 系のイメージのため)。
 
-参考(イメージの中身で確認した事実。x86_64 での起動は未確認): 公式 v0.32.0 の arm64 版は、Gemma 4 のモデル定義・`gemma4` ツール解析器・transformers 5.19.0 を含み、`--task` 引数は廃止されていた。`--task` の無い版を埋め込み・リランカーにも使う場合は `VLLM_RERANK_TASK_ARGS="--runner pooling"` にする。
+公式 v0.32.0 では `--task` 引数が廃止されている。埋め込み・リランカーにもこの版を使う場合は `VLLM_RERANK_TASK_ARGS="--runner pooling"` にする。
+
+x86_64 の機体での起動そのものは、まだ確かめていない(上は、イメージの中身と設定の展開で確かめた範囲)。
 
 ## 設定(.env)
 
@@ -111,6 +115,7 @@ git checkout 6e47fa01af6830c5849a7943cc11cebf78c71fc9
 | `VLLM_CHAT_PORT` / `VLLM_EMBED_PORT` / `VLLM_RERANK_PORT` / `VLLM_JUDGE_PORT` | 8000 / 8003 / 8006 / 8013 | ホスト側のポート |
 | `VLLM_IMAGE_CHAT` / `VLLM_IMAGE_POOL` / `VLLM_IMAGE_JUDGE` | (必須) / (必須) / チャットと同じ | イメージ |
 | `GPU_MEMORY_MODE` | unified | unified(統合メモリ)か discrete(独立 GPU) |
+| `DISCRETE_UTIL_CEILING` | 0.90 | discrete のとき、同じ GPU の上の util 合計の上限 |
 | `VLLM_*_GPU_UTIL` | 0.33 / 0.04 / 0.04 / 0.29 | `--gpu-memory-utilization` |
 | `VLLM_*_GPU_IDS` | 0 / 1 / 1 / 2 | discrete のときの GPU 番号 |
 | `VLLM_PRIVILEGED` | true | 特権で動かすか。不要な機体では false |
@@ -125,16 +130,32 @@ git checkout 6e47fa01af6830c5849a7943cc11cebf78c71fc9
 
 **統合メモリの機体(既定、`GPU_MEMORY_MODE=unified`)**: 全サービスが `count: all` で同じ GPU を共有し、`--gpu-memory-utilization` の合計で配分する。util は「機体の全メモリに対する割合」で、CPU 側のコンテナ群(Dify・Langfuse など)と同じメモリを取り合う。合計は 0.70 以下に保つ(下の「注意」)。既定の 3 つで 0.41、判定モデルを足して 0.70 である。
 
-**独立 GPU の機体(`GPU_MEMORY_MODE=discrete`)**: `compose.gpu-ids.yaml` を重ね、`VLLM_*_GPU_IDS` でサービスを GPU に振り分ける。util は「その GPU のメモリに対する割合」になる。例: GPU 2 枚なら、チャットを 0 番に util 0.90、埋め込みとリランカーを 1 番に各 0.40 にする(同じ GPU の上の合計は 0.90 以下)。
+**独立 GPU の機体(`GPU_MEMORY_MODE=discrete`)**: `VLLM_*_GPU_IDS` でサービスを GPU に振り分ける。`compose.gpu-ids.yaml` は `scripts/up-serial.sh` と `scripts/stack.sh` が自動で重ねる。util は「その GPU のメモリに対する割合」になる。up-serial.sh は、GPU ごとの util の合計が `DISCRETE_UTIL_CEILING`(0.90)以下か、起動する GPU の空き(`nvidia-smi`)が util × その GPU の総量 + 6 GB 以上あるかを確かめ、足りなければ起動しない。
 
-```bash
-# 展開結果の確認
-docker compose --env-file .env -f compose.yaml -f compose.gpu-ids.yaml config
-# 起動
-GPU_MEMORY_MODE=discrete EXTRA_COMPOSE=compose.gpu-ids.yaml scripts/up-serial.sh
-```
+例: GPU 2 枚なら、チャットを 0 番に util 0.90、埋め込みとリランカーを 1 番に各 0.40 にする。
 
 複数枚でテンソル並列にする時は、`VLLM_CHAT_GPU_IDS="0,1"` とし、`VLLM_CHAT_EXTRA_ARGS="--tensor-parallel-size 2"` を足す(未検証)。
+
+### 機体別の設定一式
+
+機体ごとに替える値(イメージ・GPU の割り当て・util・特権)は、`presets/<名前>.preset` にまとめてある。`scripts/use-preset.sh <名前>` が `.env` の同じ項目を置き換え、元の `.env` を `.env.bak-<日時>` に残す。モデル名・版・ポートは変えない。
+
+| 名前 | 機体 | 割り当て(GPU 0 番の上の util) |
+|---|---|---|
+| `h200-1gpu` | H200(141GB)1 枚、x86_64 | チャット 0.40(約 56GB)・判定 0.30(約 42GB)・埋め込み 0.05・リランカー 0.05、合計 0.80 |
+
+```bash
+# パッケージのルートで(scripts/stack.sh init の後)
+backend/serve/scripts/use-preset.sh h200-1gpu
+backend/serve/scripts/fetch-models.sh
+DRY_RUN=1 backend/serve/scripts/up-serial.sh vllm-chat vllm-embed vllm-rerank vllm-judge   # 割り当てと空きの確認だけ
+backend/serve/scripts/up-serial.sh                     # チャット → 埋め込み → リランカー
+backend/serve/scripts/up-serial.sh vllm-judge          # 判定モデルも別に立てる時だけ
+```
+
+- **判定モデル**: 立てない時は `sys-judge` がチャットと同じモデルを使う(`backend/gateway/.env` の `SERVE_JUDGE_*` が空の時)。立てた時は `SERVE_JUDGE_URL=http://vllm-judge:8000/v1` と `SERVE_JUDGE_MODEL` を書く。
+- **最大の長さ**: チャットの KV キャッシュには約 30GB が残るので、`VLLM_CHAT_MAX_MODEL_LEN` は 16384 より大きくできる。大きくする時は、ゲートウェイと Dify のモデルの設定も合わせる。
+- **特権**: `VLLM_PRIVILEGED=false` にしてある。特権で動かすと、`device_ids` に関係なく全 GPU が見えてしまうためである。
 
 ## モデルの取得(導入時のみ外部通信)
 
@@ -246,6 +267,8 @@ $DC --profile judge down            # コンテナを消す。重みのボリュ
 | `compose.gpu-ids.yaml` | 独立 GPU の機体で GPU を振り分ける重ね合わせ |
 | `.env.example` | 設定の雛形 |
 | `scripts/up-serial.sh` | 1 つずつ起動する |
+| `scripts/use-preset.sh` | 機体別の設定一式を `.env` に書き込む |
+| `presets/*.preset` | 機体別の設定一式(`h200-1gpu`) |
 | `scripts/fetch-models.sh` | 重みの取得(導入時のみ外部通信) |
 | `scripts/smoke.sh` | 起動後の確認と固まりの確認 |
 | `scripts/_env.sh` | スクリプト共通の処理(.env の読み取り) |

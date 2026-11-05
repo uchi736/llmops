@@ -1,0 +1,92 @@
+# 台帳の層(backend/ledger): MLflow の追跡サーバと、昇格ゲートの補助(profile promote)。
+#   何を置くか: 実験の記録(run)・登録モデル(Model Registry)・成果物(artifacts)。
+#   誰が使うか: front の最適化ジョブ(記録・登録)、昇格の担当者(promote)。
+#   起動・停止・確認の手順は README.md。ここにはコンテナの定義だけを書く。
+name: llmops-ledger
+
+# コンテナのログの回転(既定のままだとログが無制限に増える)
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+services:
+  # ── MLflow 追跡サーバ ─────────────────────────────────────────────
+  # sqlite の台帳を使い、成果物はサーバ経由で受け渡す。
+  # 台帳(mlflow.db)と成果物(artifacts/)は同じ名前付きボリュームに置く。
+  mlflow:
+    # 動作を確かめた版(mlflow --version = 3.3.2)を digest で固定する。
+    image: ghcr.io/mlflow/mlflow:v3.3.2@sha256:b166428a3ab479e396f14d671987a70b27741a8d9b22f9d69a559c1fbf09d551
+    restart: unless-stopped
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --artifacts-destination
+      - /mlflow/artifacts
+    environment:
+      # 利用状況の送信(テレメトリ)を切る。3.3.2 は MLFLOW_DISABLE_TELEMETRY と DO_NOT_TRACK の両方を見る。
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      DO_NOT_TRACK: "true"
+      TZ: ${TZ:-Asia/Tokyo}
+    ports:
+      # MLflow 3.3.2 には認証が無い。公開範囲は BIND_ADDR で絞る(既定はこの機体の中だけ)。
+      - "${BIND_ADDR:-127.0.0.1}:${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - ledger-data:/mlflow
+    networks:
+      backend:
+        aliases: [mlflow]
+    mem_limit: ${MLFLOW_MEM_LIMIT:-2g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ── 昇格ゲートの補助(profile promote、常駐しない) ─────────────────
+  # registry.py(front/jobs のイメージに同梱)を 1 回だけ走らせる。行うのは台帳の確認(status)と昇格(promote)だけである。
+  #   docker compose --profile promote run --rm promote status
+  #   docker compose --profile promote run --rm promote promote --min-delta 5
+  # registry.py の sync-litellm(LiteLLM の設定の AUTO-SYNC 区画を書き換える機能)は使わない。
+  # そのためゲートウェイの設定は載せない。送り先の切替は README 7 節の 3(ゲートウェイの .env を直して作り直す)。
+  promote:
+    profiles: ["promote"]
+    image: llmops-jobs:${JOBS_TAG:-1}
+    # front/jobs が作るイメージ。取得元のレジストリは無いので pull しない(無ければ明確に失敗させる)。
+    pull_policy: never
+    entrypoint: ["python", "/app/registry.py"]
+    command: ["status"]
+    restart: "no"
+    environment:
+      # registry.py が読む台帳の場所(registry.py の既定 http://mlflow-server:5000 を上書きする)
+      MLFLOW_URI: ${PROMOTE_MLFLOW_URI:-http://mlflow:5000}
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      DO_NOT_TRACK: "true"
+      TZ: ${TZ:-Asia/Tokyo}
+    networks:
+      # 台帳(mlflow)に届くため
+      backend: {}
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    mem_limit: ${PROMOTE_MEM_LIMIT:-1g}
+    logging: *default-logging
+
+networks:
+  # backend の共有網(scripts/net.sh が作る。この compose では作らない)
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}
+
+volumes:
+  # 台帳(mlflow.db)と成果物(artifacts/)。実名は llmops-ledger_ledger-data
+  ledger-data:

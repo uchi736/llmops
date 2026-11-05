@@ -1,0 +1,181 @@
+# backend/serve — vLLM による推論 API の配信(チャット・埋め込み・リランカー・判定)
+#
+# いつ使う: backend の機体で、ゲートウェイ(LiteLLM)の上流になる推論 API を立てる時。
+# 起動の仕方: 必ず scripts/up-serial.sh で 1 つずつ起動する。`docker compose up -d` で一斉に起動しない
+#   (同時の cold-start で GPU メモリが足りなくなり、統合メモリの機体ではホストごと停止することがある)。
+# 網内の宛先(コンテナ内のポートはすべて 8000。backend 網の別名で引く):
+#   http://vllm-chat:8000/v1    チャット(標準モデル)
+#   http://vllm-embed:8000/v1   埋め込み
+#   http://vllm-rerank:8000/v1  リランカー(/v1/rerank, /v1/score)
+#   http://vllm-judge:8000/v1   判定モデル(profile "judge" を起動した時だけ)
+# 設定値はすべて .env(.env.example を写して作る)で変える。
+
+name: llmops-serve
+
+# ---- 共通部分 -------------------------------------------------------------
+x-vllm-common: &vllm-common
+  # イメージ既定の entrypoint は使わず vLLM の serve サブコマンドを直接起動する
+  entrypoint: ["vllm", "serve"]
+  # 既定は true。GPU やドライバの都合で要らない機体では .env で false にする
+  privileged: ${VLLM_PRIVILEGED:-true}
+  volumes:
+    # モデルの重み(Hugging Face のキャッシュ)。既定は名前付きボリューム、MODEL_CACHE_DIR を指定すればその場所
+    - ${MODEL_CACHE_DIR:-serve-hf-cache}:/root/.cache/huggingface
+  environment:
+    # 実行時は社外へ通信しない。重みは scripts/fetch-models.sh で導入時に取得しておく
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    HF_HUB_DISABLE_TELEMETRY: "1"
+    VLLM_NO_USAGE_STATS: "1"
+    VLLM_DO_NOT_TRACK: "1"
+    DO_NOT_TRACK: "1"
+  deploy:
+    resources:
+      reservations:
+        devices:
+          # 既定は統合メモリの機体向け: 全サービスで GPU を共有し、gpu-memory-utilization の合計で配分する。
+          # 独立 GPU の機体で GPU を振り分ける時は compose.gpu-ids.yaml を重ねる(device_ids に置き換わる)。
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "5"
+
+# /health が 200 を返すか(エンジンが応答できる状態か)。urllib を使うので curl の無いイメージでも動く。
+# 注意: チャットのエンジンが固まった時も /health は 200 のままのことがある(README「よくある失敗」)。
+x-vllm-health: &vllm-health
+  test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+
+services:
+  # ---- チャット(標準モデル) -----------------------------------------------------
+  # --tool-call-parser gemma4 だけを付け、--reasoning-parser は付けない(構造化出力が効かなくなる不具合の回避)。
+  # --no-async-scheduling は固まる不具合(非同期スケジューリングの経路でのデッドロック)の対策。外さない。
+  # --enforce-eager にしない・repetition_penalty を既定で付けない(README「注意」)。
+  # VLLM_CHAT_EXTRA_ARGS は最後に付くので、同じ引数を書けば上書きになる。
+  vllm-chat:
+    <<: *vllm-common
+    image: ${VLLM_IMAGE_CHAT:?VLLM_IMAGE_CHAT を .env で指定する(README「イメージの用意」)}
+    restart: ${VLLM_RESTART:-unless-stopped}
+    shm_size: ${VLLM_CHAT_SHM_SIZE:-4g}
+    mem_limit: ${VLLM_CHAT_MEM_LIMIT:-32g}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VLLM_CHAT_PORT:-8000}:8000"
+    networks:
+      backend:
+        aliases: [vllm-chat]
+    healthcheck:
+      <<: *vllm-health
+      start_period: ${VLLM_CHAT_HEALTH_START:-1200s}
+    command: >-
+      ${VLLM_CHAT_MODEL:-google/gemma-4-26B-A4B-it}
+      --revision ${VLLM_CHAT_REVISION:-main}
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization ${VLLM_CHAT_GPU_UTIL:-0.33}
+      --max-model-len ${VLLM_CHAT_MAX_MODEL_LEN:-16384}
+      --load-format safetensors
+      --enable-prefix-caching
+      --enable-auto-tool-choice --tool-call-parser gemma4
+      --quantization fp8 --kv-cache-dtype fp8
+      --max-num-batched-tokens 8192
+      --no-async-scheduling
+      ${VLLM_CHAT_EXTRA_ARGS:-}
+
+  # ---- 埋め込み -----------------------------------------------------------------
+  vllm-embed:
+    <<: *vllm-common
+    image: ${VLLM_IMAGE_POOL:?VLLM_IMAGE_POOL を .env で指定する(README「イメージの用意」)}
+    restart: ${VLLM_RESTART:-unless-stopped}
+    shm_size: ${VLLM_EMBED_SHM_SIZE:-2g}
+    mem_limit: ${VLLM_EMBED_MEM_LIMIT:-8g}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VLLM_EMBED_PORT:-8003}:8000"
+    networks:
+      backend:
+        aliases: [vllm-embed]
+    healthcheck:
+      <<: *vllm-health
+      start_period: ${VLLM_POOL_HEALTH_START:-600s}
+    command: >-
+      ${VLLM_EMBED_MODEL:-cl-nagoya/ruri-v3-310m}
+      --revision ${VLLM_EMBED_REVISION:-main}
+      --runner pooling
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization ${VLLM_EMBED_GPU_UTIL:-0.04}
+      --max-model-len ${VLLM_EMBED_MAX_MODEL_LEN:-8192}
+      --max-num-seqs ${VLLM_EMBED_MAX_NUM_SEQS:-8}
+      --enforce-eager
+      ${VLLM_EMBED_EXTRA_ARGS:-}
+
+  # ---- リランカー ---------------------------------------------------------------
+  # max-model-len は 8192(モデル本来の上限)。1024 ではチャンクの 2.2% が長すぎ、依頼ごと 400 で拒否される。
+  # --task score は新しい vLLM では廃止されている。その版では VLLM_RERANK_TASK_ARGS を "--runner pooling" にする。
+  vllm-rerank:
+    <<: *vllm-common
+    image: ${VLLM_IMAGE_POOL:?VLLM_IMAGE_POOL を .env で指定する(README「イメージの用意」)}
+    restart: ${VLLM_RESTART:-unless-stopped}
+    shm_size: ${VLLM_RERANK_SHM_SIZE:-2g}
+    mem_limit: ${VLLM_RERANK_MEM_LIMIT:-8g}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VLLM_RERANK_PORT:-8006}:8000"
+    networks:
+      backend:
+        aliases: [vllm-rerank]
+    healthcheck:
+      <<: *vllm-health
+      start_period: ${VLLM_POOL_HEALTH_START:-600s}
+    command: >-
+      ${VLLM_RERANK_MODEL:-cl-nagoya/ruri-v3-reranker-310m}
+      --revision ${VLLM_RERANK_REVISION:-main}
+      ${VLLM_RERANK_TASK_ARGS:---task score}
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization ${VLLM_RERANK_GPU_UTIL:-0.04}
+      --max-model-len ${VLLM_RERANK_MAX_MODEL_LEN:-8192}
+      --max-num-seqs ${VLLM_RERANK_MAX_NUM_SEQS:-8}
+      --enforce-eager
+      ${VLLM_RERANK_EXTRA_ARGS:-}
+
+  # ---- 判定モデル(profile "judge"。標準モデルと別に立てる場合だけ) ------------------
+  # 既定は vllm-chat と同じモデル・同じ引数で、統合メモリの機体で 4 つを同時に載せられるよう
+  # gpu-memory-utilization 0.29・max-model-len 8192 に絞ってある(4 つの合計 0.70)。この組合せは未検証。
+  # 別のモデルにする時は VLLM_JUDGE_MODEL と VLLM_JUDGE_ARGS(モデル固有の引数一式)を替える。
+  # 自動再起動しない(既定 restart: no)。
+  vllm-judge:
+    <<: *vllm-common
+    profiles: ["judge"]
+    image: ${VLLM_IMAGE_JUDGE:-${VLLM_IMAGE_CHAT:?VLLM_IMAGE_CHAT を .env で指定する(README「イメージの用意」)}}
+    restart: ${VLLM_JUDGE_RESTART:-no}
+    shm_size: ${VLLM_JUDGE_SHM_SIZE:-4g}
+    mem_limit: ${VLLM_JUDGE_MEM_LIMIT:-32g}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VLLM_JUDGE_PORT:-8013}:8000"
+    networks:
+      backend:
+        aliases: [vllm-judge]
+    healthcheck:
+      <<: *vllm-health
+      start_period: ${VLLM_CHAT_HEALTH_START:-1200s}
+    command: >-
+      ${VLLM_JUDGE_MODEL:-${VLLM_CHAT_MODEL:-google/gemma-4-26B-A4B-it}}
+      --revision ${VLLM_JUDGE_REVISION:-${VLLM_CHAT_REVISION:-main}}
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization ${VLLM_JUDGE_GPU_UTIL:-0.29}
+      --max-model-len ${VLLM_JUDGE_MAX_MODEL_LEN:-8192}
+      ${VLLM_JUDGE_ARGS:---load-format safetensors --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser gemma4 --quantization fp8 --kv-cache-dtype fp8 --max-num-batched-tokens 8192 --no-async-scheduling}
+      ${VLLM_JUDGE_EXTRA_ARGS:-}
+
+networks:
+  # backend の共有網(scripts/net.sh が作る)。ゲートウェイ等はこの網の別名 vllm-* で届く
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}
+
+volumes:
+  # モデルの重みの置き場(MODEL_CACHE_DIR を指定しない時に使う)。中身は scripts/fetch-models.sh が入れる
+  serve-hf-cache:
+    name: ${MODEL_CACHE_VOLUME:-llmops-serve-hf-cache}

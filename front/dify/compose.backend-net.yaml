@@ -1,0 +1,28 @@
+# ==================================================================
+# backend 網への参加(同じ機体に backend がある時だけ重ねる)
+#
+# いつ: backend(LiteLLM 等)が同じ機体で動いている時。
+#   docker compose -f docker-compose.yaml -f compose.override.yaml -f compose.backend-net.yaml up -d
+#   → モデル提供元の登録 URL は http://litellm:4000/v1
+# 別の機体に backend がある時はこのファイルを重ねない。登録 URL を http://<backend の機体>:4000/v1 にする
+#   (plugin_daemon は default 網から機体の外へ出られるので、そのまま届く)。
+#
+# なぜ plugin_daemon だけか:
+#   Dify 1.x ではモデルの呼び出し(チャット・埋め込み・リランク・資格情報の確認)はすべて
+#   plugin_daemon の中のプラグインが行い、api・worker は LiteLLM を直接呼ばない。
+#   一方、compose は参加させた網すべてにサービス名(api・worker・plugin_daemon)を別名として登録する。
+#   backend 網は全フロントで共有するので、api・worker まで参加させると、同じ機体の別のフロントの
+#   api・plugin_daemon と名前がぶつかり、Dify の内部の呼び出し(http://plugin_daemon:5002 、
+#   http://api:5001)が別のフロントへ届くおそれがある。そのため参加は plugin_daemon に限る。
+#   (plugin_daemon の名前を backend 網で引く者はいないので、ぶつかっても害がない)
+# ==================================================================
+
+services:
+  plugin_daemon:
+    networks:
+      backend: {}
+
+networks:
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}

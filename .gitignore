@@ -1,0 +1,33 @@
+# 環境ごとの実体(秘密情報を含む)は入れない
+.env
+*.env
+!*.env.example
+.env.*
+!.env.example
+secrets/
+# 鍵(署名鍵・SSH 鍵・TLS の鍵と証明書)
+*.key
+*.pem
+id_rsa*
+id_ed25519*
+# イメージの書き出し(docker save)と DB の書き出し(pg_dump)
+*.tar
+*.tar.gz
+*.tgz
+*.dump
+# 既存の環境からの引き継ぎ(migrate)の書き出しと作業ファイル(パッケージのルートで migrate を流した時。migrate/.gitignore と同じ)
+/export/
+*.part
+import_result_*.json
+inventory*.txt
+# 生成物
+backend/monitoring/prometheus/targets/*.json
+!backend/monitoring/prometheus/targets/.gitkeep
+__pycache__/
+*.pyc
+
+# 配信層のモデルの重み(MODEL_CACHE_DIR=./models の時)
+backend/serve/models/
+
+# 死活監視の規則(render-targets.sh が作る)
+backend/monitoring/prometheus/rules/*.yml

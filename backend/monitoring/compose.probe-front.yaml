@@ -1,0 +1,12 @@
+# 重ね合わせ(任意): 死活監視をフロント網にも参加させ、Dify の入口(dify-nginx)に試験のリクエストを送れるようにする。
+#   いつ: 同じ機体のフロントの Dify を死活監視する時(.env に MONITORING_PROBE_FRONT=1 を書くと scripts/stack.sh が重ねる)。
+#   なぜ: Dify の入口はフロント網にあり、ホストへの公開は既定で 127.0.0.1 だけのため、共通の層の網からは届かない。
+#   別の機体の Dify なら重ねず、PROBE_TARGETS に http://<その機体>:<ポート>/v1/chat-messages を書く(利用者と同じ経路)。
+services:
+  blackbox:
+    networks:
+      front: {}
+networks:
+  front:
+    external: true
+    name: ${FRONT_NET:-llmops-front-a}

@@ -1,0 +1,26 @@
+# [ローカル改造] 上流 1.17.1 の ssrf_proxy/squid.conf.template を写し、社外宛ての許可を外したもの。
+# compose.override.yaml で ssrf_proxy の /etc/squid/squid.conf.template をこのファイルに差し替える。
+# 変更点: 上流の次の 3 行を消した。末尾の http_access deny all で止まる。
+#   acl allowed_domains dstdomain .marketplace.dify.ai
+#   http_access allow allowed_domains
+#   http_access allow client_localnet
+# 理由: オンプレミス前提。上流のままだと、HTTP リクエストのノード・コードノード(sandbox)・カスタムツール・
+#   外部ナレッジ・URL からのファイル取得が、このプロキシを通って社外(公開アドレス)へ出られる。
+#   社内の宛先は従来どおり SSRF_PROXY_ALLOW_PRIVATE_DOMAINS / SSRF_PROXY_ALLOW_PRIVATE_IPS で許可する
+#   (docker-entrypoint.sh が作る dify_allow_private.conf。to_private_networks の拒否より前に効く)。
+#   社外のアドレスにある社内の宛先も、同じ変数で許可する。
+# 上流を更新した時は、新しい上流のファイルとこのファイルを diff して取り込み直す。
+
+include /etc/squid/dify_common.conf
+
+http_port ${HTTP_PORT}
+
+http_access deny !Safe_ports
+http_access deny CONNECT !SSL_ports
+http_access allow localhost manager
+http_access deny manager
+include /etc/squid/dify_sandbox_proxy.conf
+include /etc/squid/dify_allow_private.conf
+http_access deny to_private_networks
+http_access allow localhost
+http_access deny all

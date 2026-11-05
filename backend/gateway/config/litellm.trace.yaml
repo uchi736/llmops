@@ -1,0 +1,31 @@
+# LiteLLM ゲートウェイ設定 — 中央の Langfuse に送る方式
+#   全ゲートウェイ通信を中央の Langfuse へ OTel で送る(langfuse_otel)。
+#   送り先と鍵は環境変数 LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY(.env → compose)。
+#   ※ LANGFUSE_HOST が空だと社外の Langfuse Cloud を向く。compose が社内の既定値を必ず入れている。
+#   ※ 鍵が空だと送信先が決まらず、記録はコンテナのログ(標準出力)に出るだけになる。
+#
+# 論理名の一覧は models.yaml(このファイルと既定版の共通の正本)。
+include:
+  - models.yaml
+
+litellm_settings:
+  drop_params: true
+  # "langfuse"(legacy ingestion API)ではなく OTel 経由の langfuse_otel を使う。Langfuse 純正の評価器(event 型)は OTel 取り込みでしか発火しない
+  success_callback: ["langfuse_otel"]
+  # 失敗した要求(上限超過・上流エラー等)も残す。success_callback だけだと止めた要求が Langfuse に残らない
+  failure_callback: ["langfuse_otel"]
+  # 論理名 → trace_name の自動記名(custom_callbacks.py)
+  callbacks: custom_callbacks.proxy_handler_instance
+  # 上限(rpm/tpm)の計数を専用 Redis に置く(既定版と同じ。理由は litellm.yaml の説明を参照)
+  cache: true
+  cache_params:
+    type: redis
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    password: os.environ/REDIS_PASSWORD
+    mode: default_off
+    supported_call_types: []
+
+general_settings:
+  # 本文は Langfuse 側に残す。LiteLLM の利用記録には入れない
+  store_prompts_in_spend_logs: false

@@ -1,0 +1,65 @@
+# 論理名 → 上流(vLLM)の対応表。litellm.yaml と litellm.trace.yaml の両方が include で読む(正本はこの 1 枚)。
+#
+# ── 論理名の命名規則 ──
+#   論理名 = モデルカタログの「提供枠」。部署・アプリ共通で少数に固定する。
+#   語彙  : llm-std(汎用・標準) / llm-lite(軽量枠・予約) / llm-spc-{領域}(特化型枠・予約) /
+#           vlm-doc(文書読取 VLM 枠・予約) / sys-*(基盤サービス)
+#   規則  : モデル名・版番号を入れない(枠の中身の版管理は MLflow) / ステージ接尾辞は -stg のみ
+#   ユースケースの分類はゲートウェイでは持たない(フロント側の Langfuse のプロジェクト分割が担う)。
+#
+# ── 値の差し替え ──
+#   model / api_base / api_key は os.environ/<変数> で compose の environment から受ける。
+#   変えるのは .env の SERVE_*(compose が ROUTE_* に写す)。反映には litellm の作り直しが要る(README「上流の切替」)。
+#   os.environ/ が効くのは litellm_params 直下の文字列だけ。tags のようなリストの中の要素には効かない。
+#
+# ── 記名 ──
+#   tags  : litellm_params.tags は router が要求に合流させる(config で焼き込める唯一の項目)
+#   trace_name : custom_callbacks.py が論理名を自動で入れる(要求の metadata で名乗ればそちらを優先)
+#   litellm_params.metadata は router が捨てるため、記名には使えない
+model_list:
+  # 汎用・標準の枠(本番の利用者トラフィック)
+  - model_name: llm-std
+    litellm_params:
+      model: os.environ/ROUTE_LLM_STD_MODEL
+      api_base: os.environ/ROUTE_LLM_STD_API_BASE
+      api_key: os.environ/ROUTE_UPSTREAM_API_KEY
+      tags: ["prod"]
+
+  # 検証用(-stg)。既定の参照先は llm-std と同じ実体。候補モデルを試す時は .env の SERVE_STG_* をその実体に向ける。
+  #   評価用アプリの経路に使い、論理名側 tags=stg とキー側 caller:bench で本番の集計から外す
+  - model_name: llm-std-stg
+    litellm_params:
+      model: os.environ/ROUTE_LLM_STD_STG_MODEL
+      api_base: os.environ/ROUTE_LLM_STD_STG_API_BASE
+      api_key: os.environ/ROUTE_UPSTREAM_API_KEY
+      tags: ["stg"]
+
+  # ── sys-*: 基盤サービス(利用者トラフィックではない)──
+  # 判定役(LLM による採点)。既定は llm-std と同じ実体。別に立てる時は SERVE_JUDGE_URL=http://vllm-judge:8000/v1
+  - model_name: sys-judge
+    litellm_params:
+      model: os.environ/ROUTE_SYS_JUDGE_MODEL
+      api_base: os.environ/ROUTE_SYS_JUDGE_API_BASE
+      api_key: os.environ/ROUTE_UPSTREAM_API_KEY
+      tags: ["sys"]
+
+  # 埋め込み(ruri-v3。検索クエリ・検索文書のプレフィックスは呼び出し側が付ける)
+  - model_name: sys-embed-ruri
+    litellm_params:
+      model: os.environ/ROUTE_SYS_EMBED_RURI_MODEL
+      api_base: os.environ/ROUTE_SYS_EMBED_RURI_API_BASE
+      api_key: os.environ/ROUTE_UPSTREAM_API_KEY
+      tags: ["sys"]
+    model_info:
+      mode: embedding   # /health で埋め込みとして確かめる
+
+  # リランカー(利用側が vLLM を直接呼ばずに済むよう、ゲートウェイ経由で提供する)。
+  #   呼び方: POST /v1/rerank {"model":"sys-rerank","query":...,"documents":[...]}。上流は <api_base>/rerank
+  - model_name: sys-rerank
+    litellm_params:
+      model: os.environ/ROUTE_SYS_RERANK_MODEL
+      api_base: os.environ/ROUTE_SYS_RERANK_API_BASE
+      api_key: os.environ/ROUTE_UPSTREAM_API_KEY
+      tags: ["sys"]
+    model_info:
+      mode: rerank      # /health でリランクとして確かめる

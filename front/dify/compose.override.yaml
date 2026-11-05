@@ -1,0 +1,272 @@
+# ==================================================================
+# Dify 1.17.1 のローカル改造(上流の docker-compose.yaml は変更しない)
+#
+# いつ: 常に重ねる。
+#   docker compose -f docker-compose.yaml -f compose.override.yaml [-f compose.backend-net.yaml] ...
+# なぜ: 上流の docker/ 一式をそのまま差し替えて版を上げられるよう、改造はこのファイルと local/ に集める。
+#
+# このファイルで変えていること
+#   1. すべてのサービスに mem_limit(環境変数 DIFY_MEM_* で変更可)。
+#      統合メモリの機体では CPU だけのコンテナでも上限なしは機体ごと落ちる事故の元になる。
+#   2. 上流が latest・タグなしにしている像(busybox・squid・nginx)と、浮動タグの postgres・redis を
+#      動作を確かめた版 + digest で固定する。
+#   3. ホストへの公開を ${BIND_ADDR:-127.0.0.1} に限る。プラグインのリモートデバッグ口(5003)は閉じる
+#      (開ける時は compose.plugin-debug.yaml を重ねる)。
+#   4. データを名前付きボリューム(dify_*)に置く。名前の先頭には COMPOSE_PROJECT_NAME が付くので、
+#      フロントごとに別のボリュームになる。
+#   5. DB(PostgreSQL)・Redis・Weaviate を内部網 dify_data(internal: true)だけに置き、
+#      それを使うサービスだけを dify_data に参加させる。
+#   6. フロント網 ${FRONT_NET} に api・worker・worker_beat・plugin_daemon・nginx を別名つきで参加させる
+#      (同じフロントの jobs・Langfuse から http://dify-api:5001 等で届くように)。
+#      ssrf_proxy も別名なしで参加させる(フロント網に置いたカスタムツールをプロキシ経由で呼べるように)。
+#   7. squid の設定 3 つを local/ssrf_proxy/ の改造版に差し替える(時間切れの延長、ssrf_proxy と
+#      agent_ssrf_proxy の社外宛ての遮断)。
+#   8. すべてのサービスにログの回転(json-file、LOG_MAX_SIZE / LOG_MAX_FILE。既定 50m × 5)。
+#      Docker の既定は上限なしで増え、常駐するとディスクを埋める。backend/gateway と同じ指定。
+#
+# 注意(merge の決まり): volumes は「コンテナ側のパス」が同じものを上書きする。networks は足し算になる。
+#   ports は足し算になるので、上流の 0.0.0.0 公開を消すために !override / !reset を使う(Compose v2.24.4 以上)。
+#   上流で networks を書いていないサービス(nginx 等)に networks を足すと default が外れるので default も書く。
+# ==================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+services:
+  init_permissions:
+    image: busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e
+    mem_limit: ${DIFY_MEM_INIT_PERMISSIONS:-128m}
+    logging: *default-logging
+    volumes:
+      - dify_app_storage:/app/api/storage
+
+  api:
+    mem_limit: ${DIFY_MEM_API:-2g}
+    logging: *default-logging
+    volumes:
+      - dify_app_storage:/app/api/storage
+    networks:
+      dify_data: {}
+      front:
+        aliases:
+          - dify-api
+
+  api_websocket:
+    mem_limit: ${DIFY_MEM_API_WEBSOCKET:-1g}
+    logging: *default-logging
+    volumes:
+      - dify_app_storage:/app/api/storage
+    networks:
+      dify_data: {}
+
+  worker:
+    # 文書の取り込み(分割・埋め込み)をここで行うので大きめ
+    mem_limit: ${DIFY_MEM_WORKER:-4g}
+    logging: *default-logging
+    volumes:
+      - dify_app_storage:/app/api/storage
+    networks:
+      dify_data: {}
+      front:
+        aliases:
+          - dify-worker
+
+  worker_beat:
+    mem_limit: ${DIFY_MEM_WORKER_BEAT:-1g}
+    logging: *default-logging
+    networks:
+      dify_data: {}
+      front:
+        aliases:
+          - dify-worker-beat
+
+  web:
+    mem_limit: ${DIFY_MEM_WEB:-1g}
+    logging: *default-logging
+
+  db_postgres:
+    image: postgres:15.19-alpine@sha256:f7d23353e1b15400d22ebe31189f4d314b87a4c129cc400c8c2d8d4ca127bf81
+    mem_limit: ${DIFY_MEM_DB_POSTGRES:-2g}
+    logging: *default-logging
+    volumes:
+      - dify_db_data:/var/lib/postgresql/data
+    # 上流は networks 未記載(= default)。ここで dify_data だけにして default から外す。
+    networks:
+      dify_data: {}
+
+  db_mysql:
+    mem_limit: ${DIFY_MEM_DB_MYSQL:-2g}
+    logging: *default-logging
+    networks:
+      dify_data: {}
+
+  redis:
+    image: redis:6.2.21-alpine@sha256:5cb97148754ce2ad8a8364a1c0fb266d355d203dde69a75656129fee4d9b73da
+    mem_limit: ${DIFY_MEM_REDIS:-512m}
+    logging: *default-logging
+    volumes:
+      - dify_redis_data:/data
+    networks:
+      dify_data: {}
+
+  sandbox:
+    # コードノードの実行。sandbox の設定(volumes/sandbox/conf)は上流の雛形をそのまま bind する
+    mem_limit: ${DIFY_MEM_SANDBOX:-1g}
+    logging: *default-logging
+
+  local_sandbox:
+    # 新 Agent がコマンドを実行するコンテナ。上限は 4g・4 CPU
+    mem_limit: ${DIFY_MEM_LOCAL_SANDBOX:-4g}
+    logging: *default-logging
+    cpus: ${DIFY_CPUS_LOCAL_SANDBOX:-4}
+
+  plugin_daemon:
+    # 入れたプラグインごとに Python のプロセスが立つので、プラグインの数に応じて増える
+    mem_limit: ${DIFY_MEM_PLUGIN_DAEMON:-4g}
+    logging: *default-logging
+    volumes:
+      - dify_plugin_storage:/app/storage
+    # 上流はリモートデバッグ口 5003 を 0.0.0.0 で公開している。既定では閉じる。
+    ports: !reset []
+    networks:
+      dify_data: {}
+      front:
+        aliases:
+          - dify-plugin-daemon
+
+  agent_backend:
+    # 上限は 2g
+    mem_limit: ${DIFY_MEM_AGENT_BACKEND:-2g}
+    logging: *default-logging
+    networks:
+      dify_data: {}
+
+  agent_ssrf_proxy:
+    # ubuntu/squid は版のタグが追いにくいので digest で固定(Squid 6.13 / Ubuntu 24.04)
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    mem_limit: ${DIFY_MEM_AGENT_SSRF_PROXY:-256m}
+    logging: *default-logging
+    volumes:
+      - ./local/ssrf_proxy/squid-agent.conf.template:/etc/squid/squid.conf.template
+      - ./local/ssrf_proxy/squid-common.conf.template:/etc/squid/dify_common.conf.template
+
+  ssrf_proxy:
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    mem_limit: ${DIFY_MEM_SSRF_PROXY:-512m}
+    logging: *default-logging
+    volumes:
+      # 社外宛ての許可(.marketplace.dify.ai と client_localnet)を外した改造版。社内の宛先は SSRF_PROXY_ALLOW_PRIVATE_* で許可する
+      - ./local/ssrf_proxy/squid.conf.template:/etc/squid/squid.conf.template
+      - ./local/ssrf_proxy/squid-common.conf.template:/etc/squid/dify_common.conf.template
+    networks:
+      front: {}
+
+  certbot:
+    mem_limit: ${DIFY_MEM_CERTBOT:-256m}
+    logging: *default-logging
+
+  nginx:
+    image: nginx:1.29.8@sha256:7f0adca1fc6c29c8dc49a2e90037a10ba20dc266baaed0988e9fb4d0d8b85ba0
+    mem_limit: ${DIFY_MEM_NGINX:-256m}
+    logging: *default-logging
+    ports: !override
+      - "${BIND_ADDR:-127.0.0.1}:${EXPOSE_NGINX_PORT:-80}:${NGINX_PORT:-80}"
+      - "${BIND_ADDR:-127.0.0.1}:${EXPOSE_NGINX_SSL_PORT:-443}:${NGINX_SSL_PORT:-443}"
+    networks:
+      default: {}
+      front:
+        aliases:
+          - dify-nginx
+
+  weaviate:
+    # 取り込んだベクトルの量に応じて増える。大きなナレッジを持つフロントは上げる
+    mem_limit: ${DIFY_MEM_WEAVIATE:-4g}
+    logging: *default-logging
+    volumes:
+      - dify_weaviate_data:/var/lib/weaviate
+    networks:
+      dify_data: {}
+
+  # ---- 以下は使わないベクトル DB 等(profiles で無効)。上限とログの回転だけ付けておく ----
+  oceanbase:
+    mem_limit: ${DIFY_MEM_OCEANBASE:-8g}
+    logging: *default-logging
+  seekdb:
+    mem_limit: ${DIFY_MEM_SEEKDB:-3g}
+    logging: *default-logging
+  qdrant:
+    mem_limit: ${DIFY_MEM_QDRANT:-2g}
+    logging: *default-logging
+  pgvector:
+    mem_limit: ${DIFY_MEM_PGVECTOR:-2g}
+    logging: *default-logging
+  pgvecto-rs:
+    mem_limit: ${DIFY_MEM_PGVECTO_RS:-2g}
+    logging: *default-logging
+  vastbase:
+    mem_limit: ${DIFY_MEM_VASTBASE:-2g}
+    logging: *default-logging
+  chroma:
+    mem_limit: ${DIFY_MEM_CHROMA:-2g}
+    logging: *default-logging
+  couchbase-server:
+    mem_limit: ${DIFY_MEM_COUCHBASE_SERVER:-2g}
+    logging: *default-logging
+  iris:
+    mem_limit: ${DIFY_MEM_IRIS:-2g}
+    logging: *default-logging
+  oracle:
+    mem_limit: ${DIFY_MEM_ORACLE:-4g}
+    logging: *default-logging
+  etcd:
+    mem_limit: ${DIFY_MEM_ETCD:-512m}
+    logging: *default-logging
+  minio:
+    mem_limit: ${DIFY_MEM_MINIO:-1g}
+    logging: *default-logging
+  milvus-standalone:
+    mem_limit: ${DIFY_MEM_MILVUS_STANDALONE:-4g}
+    logging: *default-logging
+  opensearch:
+    mem_limit: ${DIFY_MEM_OPENSEARCH:-2g}
+    logging: *default-logging
+  opensearch-dashboards:
+    mem_limit: ${DIFY_MEM_OPENSEARCH_DASHBOARDS:-1g}
+    logging: *default-logging
+  opengauss:
+    mem_limit: ${DIFY_MEM_OPENGAUSS:-2g}
+    logging: *default-logging
+  myscale:
+    mem_limit: ${DIFY_MEM_MYSCALE:-2g}
+    logging: *default-logging
+  matrixone:
+    mem_limit: ${DIFY_MEM_MATRIXONE:-4g}
+    logging: *default-logging
+  elasticsearch:
+    mem_limit: ${DIFY_MEM_ELASTICSEARCH:-2g}
+    logging: *default-logging
+  kibana:
+    mem_limit: ${DIFY_MEM_KIBANA:-1g}
+    logging: *default-logging
+  unstructured:
+    mem_limit: ${DIFY_MEM_UNSTRUCTURED:-4g}
+    logging: *default-logging
+
+networks:
+  # DB・Redis・Weaviate だけを置く内部網(外へ出られない・他の層から見えない)
+  dify_data:
+    internal: true
+  # フロント網(scripts/net.sh が作る外部網。フロントごとに別の名前)
+  front:
+    external: true
+    name: ${FRONT_NET:-llmops-front-a}
+
+volumes:
+  dify_app_storage:
+  dify_db_data:
+  dify_redis_data:
+  dify_plugin_storage:
+  dify_weaviate_data:

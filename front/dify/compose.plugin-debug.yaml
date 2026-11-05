@@ -1,0 +1,13 @@
+# ==================================================================
+# プラグインのリモートデバッグ口を開ける(開発の時だけ重ねる)
+#
+# いつ: 自作プラグインを手元から接続して試す時だけ。本番・常用では重ねない。
+# なぜ: compose.override.yaml で既定では閉じている。デバッグ鍵を持つ者がプラグインを差し込めるため。
+#   docker compose -f docker-compose.yaml -f compose.override.yaml -f compose.plugin-debug.yaml up -d plugin_daemon
+# 同じ機体に複数のフロントがある時は EXPOSE_PLUGIN_DEBUGGING_PORT をフロントごとに変える。
+# ==================================================================
+
+services:
+  plugin_daemon:
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${EXPOSE_PLUGIN_DEBUGGING_PORT:-5003}:${PLUGIN_DEBUGGING_PORT:-5003}"

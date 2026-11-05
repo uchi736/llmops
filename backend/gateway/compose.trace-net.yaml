@@ -1,0 +1,17 @@
+# 中央の Langfuse に送る方式で、その Langfuse が「同じ機体」のフロント網にある時だけ重ねる。
+#   litellm をそのフロントの共有網(TRACE_NET)にも参加させ、LANGFUSE_HOST=http://langfuse-web:3000 で届くようにする。
+#   別の機体の Langfuse へ送る時はこのファイルを使わず、.env の LANGFUSE_HOST を http://<機体>:<ポート> にする。
+#
+# 使い方(パッケージのルートで):
+#   LITELLM_CONFIG=litellm.trace.yaml を .env に書いたうえで
+#   docker compose --env-file backend/gateway/.env \
+#     -f backend/gateway/compose.yaml -f backend/gateway/compose.trace-net.yaml up -d
+services:
+  litellm:
+    networks:
+      trace: {}
+
+networks:
+  trace:
+    external: true
+    name: ${TRACE_NET:-llmops-front-a}

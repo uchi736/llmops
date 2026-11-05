@@ -1,0 +1,48 @@
+# 独立 GPU の機体(x86_64 など、GPU ごとにメモリが分かれている機体)向けの重ね合わせ。
+#
+# いつ使う: GPU が複数枚あり、サービスごとに載せる GPU を決めたい時。
+# なぜ:     既定の compose.yaml は統合メモリの機体向けで、全サービスが同じ GPU(count: all)を
+#           共有して gpu-memory-utilization の合計で配分する。独立 GPU の機体では GPU ごとに
+#           メモリが分かれるので、サービスを GPU に振り分け、util は「その GPU の中での割合」になる。
+# 使い方:   docker compose --env-file .env -f compose.yaml -f compose.gpu-ids.yaml config
+#           (scripts/up-serial.sh では EXTRA_COMPOSE=compose.gpu-ids.yaml を付ける)
+#           GPU 番号は nvidia-smi -L の番号。複数枚はカンマ区切り("0,1")にし、
+#           テンソル並列は VLLM_CHAT_EXTRA_ARGS に --tensor-parallel-size 2 を足す。
+# 注意:     同じ GPU に複数のサービスを載せる時は、その GPU の上での util の合計を 0.90 以下にする。
+
+services:
+  vllm-chat:
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids: ["${VLLM_CHAT_GPU_IDS:-0}"]
+              capabilities: [gpu]
+
+  vllm-embed:
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids: ["${VLLM_EMBED_GPU_IDS:-1}"]
+              capabilities: [gpu]
+
+  vllm-rerank:
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids: ["${VLLM_RERANK_GPU_IDS:-1}"]
+              capabilities: [gpu]
+
+  vllm-judge:
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids: ["${VLLM_JUDGE_GPU_IDS:-2}"]
+              capabilities: [gpu]

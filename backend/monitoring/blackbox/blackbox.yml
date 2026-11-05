@@ -1,0 +1,51 @@
+# 死活監視(外形監視)の確かめ方。blackbox exporter 0.27.0 の設定。
+#   何を確かめるか: 利用者と同じ経路で試験のリクエストを送り、決めた時間内に中身のある応答が返るか。
+#   どこに送るかは prometheus/targets/probe.json(scripts/render-targets.sh が .env の PROBE_TARGETS から作る)。
+#   確かめ方の深さは 2 通りある。可用性に数えるのは「生成が返る」(llm_generate・dify_chat)だけである。
+#     http_2xx     : API が答える(/health が 200)。比較用。vLLM が固まっても成功になる
+#     llm_generate : ゲートウェイの論理名 llm-std に 1 トークンだけ生成させる。回答の項目(choices)が返れば成功
+#     dify_chat    : Dify の死活監視用アプリに 1 問送る。回答の項目(answer)が返れば成功
+#   鍵はファイルから読む(blackbox/secrets/。render-targets.sh が作る。値は git に入れない)。
+modules:
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      preferred_ip_protocol: ip4
+
+  llm_generate:
+    prober: http
+    # 生成の待ち時間の上限。Prometheus の scrape_timeout(30s)より短くする
+    timeout: 25s
+    http:
+      method: POST
+      headers:
+        Content-Type: application/json
+      # 1 分に 1 回、1 トークンだけ生成させる(負荷は無視できる)。temperature 0 で毎回同じ処理にする
+      body: '{"model":"llm-std","messages":[{"role":"user","content":"ping"}],"max_tokens":1,"temperature":0}'
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"choices"\s*:\s*\[\s*\{'
+      authorization:
+        type: Bearer
+        credentials_file: /etc/blackbox/secrets/gateway-probe.key
+      preferred_ip_protocol: ip4
+
+  dify_chat:
+    prober: http
+    timeout: 25s
+    http:
+      method: POST
+      headers:
+        Content-Type: application/json
+      # 死活監視用のアプリ(ナレッジなし・最大トークンを小さくしたチャットアプリ)に送る。user は集計で除外するための名前
+      body: '{"inputs":{},"query":"ping","response_mode":"blocking","user":"llmops-probe"}'
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"answer"\s*:'
+      authorization:
+        type: Bearer
+        credentials_file: /etc/blackbox/secrets/dify-probe.key
+      preferred_ip_protocol: ip4

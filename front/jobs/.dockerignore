@@ -1,0 +1,9 @@
+# イメージに入れない物(評価セット・データ・出力・秘密)
+data/
+evalsets/
+out/
+*.env
+.env
+.env.*
+**/__pycache__
+*.md

@@ -1,0 +1,13 @@
+# この層で git に入れるのは自作のファイルだけ。上流(Dify 公式の docker フォルダ)は ./fetch-upstream.sh で取得する
+/*
+!/.gitignore
+!/README.md
+!/fetch-upstream.sh
+!/make-env.sh
+!/env.local.example
+!/compose.override.yaml
+!/compose.backend-net.yaml
+!/compose.subnets.yaml
+!/compose.plugin-debug.yaml
+!/probe-app.yml
+!/local/

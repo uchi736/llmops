@@ -1,0 +1,21 @@
+# front/langfuse の重ね合わせ: 同じ機体の backend 網(BACKEND_NET)にも web と worker を参加させる。
+#   いつ: backend(LiteLLM)が同じ機体にあり、判定モデルを LiteLLM 経由で呼ぶ評価器(LLM-as-a-judge)を使う時。
+#   使い方: docker compose --env-file .env -f compose.yaml -f compose.backend-net.yaml up -d
+#   画面の LLM 接続(LLM Connections)の Base URL は http://litellm:4000/v1。
+#   キーは backend/gateway/secrets/<フロント名>.keys.env の GATEWAY_API_KEY_JOBS(sys-judge を使えるキー。Dify 用のキーは 403)。
+#   別の機体の backend を使う時はこの重ね合わせを使わず、Base URL を http://<backend の機体>:4000/v1 にし、
+#   LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST にその機体名を足す。
+#   注意: compose はサービス名(langfuse-web 等)を参加する全網の別名に登録する。同じ機体に複数のフロントを立てて
+#         どちらもこの重ね合わせを使うと、backend 網の上で langfuse-web が 2 つになる(README「複数フロント」)。
+services:
+  langfuse-web:
+    networks:
+      backend: {}
+  langfuse-worker:
+    networks:
+      backend: {}
+
+networks:
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}

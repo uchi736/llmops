@@ -1,0 +1,8 @@
+# 書き出し(業務の文書・鍵のハッシュ・DB の dump を含む)と、取り込み先の鍵を書いた env はリポジトリに入れない
+export/
+*.dump
+*.part
+*.env
+!.env.example
+import_result_*.json
+inventory*.txt

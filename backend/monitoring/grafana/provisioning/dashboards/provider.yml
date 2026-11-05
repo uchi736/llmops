@@ -1,0 +1,9 @@
+# ダッシュボードのファイル配備。
+# このディレクトリの *.json がダッシュボードの正本。画面で直しても保存できないか、再起動で JSON の内容に戻る。
+apiVersion: 1
+providers:
+  - name: llmops
+    folder: LLMOps
+    type: file
+    options:
+      path: /etc/grafana/provisioning/dashboards

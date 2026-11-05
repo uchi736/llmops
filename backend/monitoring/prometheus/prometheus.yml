@@ -1,0 +1,51 @@
+# Prometheus の収集設定。
+#   収集先は環境ごとに変わるため、ここには書かず targets/*.json(file_sd)から読む。
+#   targets/*.json は scripts/render-targets.sh が .env の SCRAPE_*_TARGETS から作る(git には入れない)。
+#   targets/*.json を作り直すと、Prometheus は再起動なしで 1 分以内に読み直す。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 1m
+
+# 可用性の計算と通知の規則(render-targets.sh が .env の提供時間から作る)
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # vLLM 群: 各コンテナの :8000 で /metrics を公開(Prometheus 形式)。
+  # instance ラベルは render-targets.sh が付ける(既定は別名 vllm-chat 等。ダッシュボードの凡例に出る)。
+  - job_name: vllm
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/vllm.json]
+        refresh_interval: 1m
+
+  # LiteLLM ゲートウェイ(任意。既定は収集先が空 = 何も収集しない)。
+  #   LiteLLM 1.92.0 は設定の litellm_settings.callbacks に "prometheus" がある時だけ /metrics/ を出し、
+  #   既定では鍵(Bearer)を求める。鍵は render-targets.sh が secrets/litellm-metrics.key に書く(空なら鍵なしで要求)。
+  - job_name: litellm
+    metrics_path: /metrics/
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/litellm-metrics.key
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/litellm.json]
+        refresh_interval: 1m
+
+  # 死活監視: blackbox exporter に「この URL をこの確かめ方で試して」と頼み、結果(probe_success 等)を集める。
+  #   収集先は targets/probe.json(render-targets.sh が .env の PROBE_TARGETS から作る)。1 分に 1 回。
+  #   probe ラベル = 確認の名前(例 gateway-generate)、module = 確かめ方(blackbox/blackbox.yml)。
+  - job_name: probe
+    scrape_interval: 1m
+    scrape_timeout: 30s
+    metrics_path: /probe
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/probe.json]
+        refresh_interval: 1m
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [module]
+        target_label: __param_module
+      - source_labels: [probe]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

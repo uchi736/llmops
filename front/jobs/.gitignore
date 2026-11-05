@@ -1,0 +1,5 @@
+# 利用部門ごとのデータと出力・秘密はパッケージに入れない
+data/
+evalsets/
+out/
+dify-apps.env

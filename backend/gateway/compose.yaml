@@ -1,0 +1,152 @@
+# backend/gateway — LiteLLM ゲートウェイ(共通の層)
+#
+#   litellm       : 論理名(llm-std 等)→ 上流(vLLM)の振り分け、仮想キー・チーム・上限(rpm/tpm)、利用記録
+#   litellm-redis : 上限(rpm/tpm)の計数専用。応答キャッシュには使わない。永続化しない。層の内部網のみ
+#   litellm-db    : LiteLLM 専用の postgres(仮想キー・チーム・利用記録)。層の内部網のみ
+#
+# 起動(パッケージのルートで):
+#   docker compose --env-file backend/gateway/.env -f backend/gateway/compose.yaml up -d
+# 手順・注意は README.md を参照。
+
+name: ${GATEWAY_PROJECT_NAME:-llmops-gateway}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+services:
+  litellm:
+    # LiteLLM proxy 1.92.0(動作を確かめた版を digest で固定)。
+    # 上流のタグ名はイメージのラベル・中身から特定できなかったため digest のみで書く(README「イメージの固定」)。
+    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm@sha256:8d6d3f8b0d19dd723b49f2bcc085cde97831a0dd78cde04972809461a7ea31e7}
+    restart: unless-stopped
+    # 記録の方針は LITELLM_CONFIG で切り替える。
+    #   litellm.yaml       : 本文をフロントに残す方式(既定)。Langfuse へ送らない。LiteLLM 自身の DB に利用記録だけを残す
+    #   litellm.trace.yaml : 中央の Langfuse に送る方式。langfuse_otel で中央の Langfuse へ送る(LANGFUSE_* が必要)
+    command: ["--config", "/app/config/${LITELLM_CONFIG:-litellm.yaml}", "--port", "4000"]
+    ports:
+      # 既定は localhost 限定(管理画面も同じポート)。別の機体のフロントから使う時だけ BIND_ADDR を変える
+      - "${BIND_ADDR:-127.0.0.1}:${LITELLM_PORT:-4000}:4000"
+    environment:
+      # ── 秘密(.env から。値は表示しない)──
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY を .env に設定する(sk- で始める)}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY を .env に設定する(一度決めたら変えない)}
+      # パスワードは URL に埋め込むため英数字のみにする(記号を含むと接続に失敗する)
+      DATABASE_URL: postgresql://${LITELLM_DB_USER:-litellm}:${LITELLM_DB_PASSWORD:?LITELLM_DB_PASSWORD を .env に設定する}@litellm-db:5432/${LITELLM_DB_NAME:-litellm}
+      REDIS_HOST: litellm-redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${LITELLM_REDIS_PASSWORD:?LITELLM_REDIS_PASSWORD を .env に設定する}
+      # モデル定義は config(models.yaml)を正本とし、DB には置かない
+      STORE_MODEL_IN_DB: "False"
+
+      # ── 論理名 → 上流(config/models.yaml が os.environ/ で読む)──
+      #   空にしない。空だと openai/ 接頭辞の経路は既定の社外 URL を向く(下の OPENAI_BASE_URL で到達不能にしてある)
+      ROUTE_LLM_STD_MODEL: openai/${SERVE_CHAT_MODEL:-google/gemma-4-26B-A4B-it}
+      ROUTE_LLM_STD_API_BASE: ${SERVE_CHAT_URL:-http://vllm-chat:8000/v1}
+      ROUTE_LLM_STD_STG_MODEL: openai/${SERVE_STG_MODEL:-${SERVE_CHAT_MODEL:-google/gemma-4-26B-A4B-it}}
+      ROUTE_LLM_STD_STG_API_BASE: ${SERVE_STG_URL:-${SERVE_CHAT_URL:-http://vllm-chat:8000/v1}}
+      ROUTE_SYS_JUDGE_MODEL: openai/${SERVE_JUDGE_MODEL:-${SERVE_CHAT_MODEL:-google/gemma-4-26B-A4B-it}}
+      ROUTE_SYS_JUDGE_API_BASE: ${SERVE_JUDGE_URL:-${SERVE_CHAT_URL:-http://vllm-chat:8000/v1}}
+      ROUTE_SYS_EMBED_RURI_MODEL: openai/${SERVE_EMBED_MODEL:-cl-nagoya/ruri-v3-310m}
+      ROUTE_SYS_EMBED_RURI_API_BASE: ${SERVE_EMBED_URL:-http://vllm-embed:8000/v1}
+      # リランクは openai/ では扱えないため hosted_vllm/(vLLM の /v1/rerank を呼ぶ)
+      ROUTE_SYS_RERANK_MODEL: hosted_vllm/${SERVE_RERANK_MODEL:-cl-nagoya/ruri-v3-reranker-310m}
+      ROUTE_SYS_RERANK_API_BASE: ${SERVE_RERANK_URL:-http://vllm-rerank:8000/v1}
+      # vLLM を --api-key 付きで起動した時だけ .env の SERVE_API_KEY に同じ値を入れる(未設定なら EMPTY)
+      ROUTE_UPSTREAM_API_KEY: ${SERVE_API_KEY:-EMPTY}
+
+      # ── 中央の Langfuse に送る方式(litellm.trace.yaml)の送り先。既定の方式では使われない ──
+      #   LANGFUSE_HOST が空だと langfuse_otel は社外の Langfuse Cloud を向くため、必ず社内の宛先を既定に置く
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse-web:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+
+      # ── 実行時に社外へ通信しない(オンプレミス)──
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"          # 料金表を GitHub から取らず同梱版を使う
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # 同上(Anthropic 用ヘッダ表)
+      LITELLM_LOCAL_BLOG_POSTS: "True"              # 管理画面のお知らせを取りに行かない
+      LITELLM_LOCAL_POLICY_TEMPLATES: "True"        # ガードレールのひな形を取りに行かない
+      CHECKPOINT_DISABLE: "1"                       # Prisma の起動時の利用統計送信を止める
+      PRISMA_HIDE_UPDATE_MESSAGE: "1"
+      LITELLM_DONT_SHOW_FEEDBACK_BOX: "true"
+      # 安全網: api_base が空の経路が既定の社外 URL へ出ないよう、到達不能な宛先にしておく
+      OPENAI_BASE_URL: http://127.0.0.1:9/v1
+      # 管理画面(/ui)を止める時は True(管理 API はマスターキーで引き続き使える)
+      DISABLE_ADMIN_UI: ${LITELLM_DISABLE_ADMIN_UI:-False}
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      # litellm.yaml / litellm.trace.yaml / models.yaml / custom_callbacks.py
+      # (callbacks のモジュールは config と同じディレクトリから読まれる)
+      - ./config:/app/config:ro
+    networks:
+      backend:
+        aliases: [litellm]
+      gateway-internal: {}
+    extra_hosts:
+      # 試験で同じ機体の別の vLLM を上流にする時用(SERVE_CHAT_URL=http://host.docker.internal:<port>/v1 など)
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      litellm-db:
+        condition: service_healthy
+      litellm-redis:
+        condition: service_healthy
+    healthcheck:
+      # イメージに curl が無いため python で確かめる
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=5).status == 200 else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 180s   # 初回は DB の移行(prisma migrate)で 1〜2 分かかる
+    mem_limit: ${LITELLM_MEM_LIMIT:-2g}
+    logging: *default-logging
+
+  # 上限(rpm/tpm)の計数の置き場。Redis なしだと tpm の計数が「毎分」でなく約 10 分の累積になる(README 注意 1)
+  litellm-redis:
+    image: ${LITELLM_REDIS_IMAGE:-redis:7.4.8@sha256:24ea35ee039d7345bef2377611e3b1a615231746de4cfea74c1414575ee56167}
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${LITELLM_REDIS_PASSWORD:?LITELLM_REDIS_PASSWORD を .env に設定する}
+    # 永続化しない(--save '' / --appendonly no)。計数キーには有効期間があるので volatile-lru で溢れを防ぐ
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --save '' --appendonly no --maxmemory ${LITELLM_REDIS_MAXMEMORY:-256mb} --maxmemory-policy volatile-lru"]
+    networks: [gateway-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: ${LITELLM_REDIS_MEM_LIMIT:-512m}
+    logging: *default-logging
+
+  # LiteLLM 専用の postgres(Langfuse の postgres とは共用しない)
+  litellm-db:
+    image: ${LITELLM_DB_IMAGE:-postgres:16.13@sha256:5a65324fe84dc41709ff914e90b07f3e2f577073ed27bf917d4873aca0c9ec51}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${LITELLM_DB_USER:-litellm}
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?LITELLM_DB_PASSWORD を .env に設定する}
+      POSTGRES_DB: ${LITELLM_DB_NAME:-litellm}
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      - gateway-db:/var/lib/postgresql/data
+    networks: [gateway-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${LITELLM_DB_MEM_LIMIT:-1g}
+    logging: *default-logging
+
+networks:
+  # backend の共有網(scripts/net.sh が作る)。litellm はここで別名 litellm を持つ
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}
+  # この層の中だけの網(DB・Redis)。外へ出られず、ホストにも公開しない
+  gateway-internal:
+    internal: true
+
+volumes:
+  gateway-db:

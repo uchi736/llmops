@@ -1,0 +1,162 @@
+# 監視の層(backend/monitoring): Prometheus(収集・保存)と Grafana(画面)。
+#   何を見るか: vLLM 群の /metrics(要求数・トークン/秒・KV キャッシュ・TTFT・E2E 遅延)。LiteLLM は任意。
+#   起動前に scripts/render-targets.sh で収集先のファイルを作る(README.md の手順)。
+name: llmops-monitoring
+
+# コンテナのログの回転(既定のままだとログが無制限に増える)
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+services:
+  # ── Prometheus ───────────────────────────────────────────────────
+  prometheus:
+    # 動作を確かめた版(prometheus --version = 3.13.0)を digest で固定する。
+    image: prom/prometheus:v3.13.0@sha256:c6b27ea434f8389bfe233fbc7be381cf50587c286e871bc842008f5a1b1908a7
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # 月次の可用性(30 日)を計算するため、既定は 40 日。Prometheus 本来の既定(15 日)では月をまたげない
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-40d}
+    ports:
+      # Prometheus には認証が無い。公開範囲は PROMETHEUS_BIND_ADDR で絞る(既定はこの機体の中だけ)。
+      # Grafana を社内に見せるために GRAFANA_BIND_ADDR(または BIND_ADDR)を広げても、Prometheus は巻き込まない
+      - "${PROMETHEUS_BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # 収集先(render-targets.sh が作る。git には .gitkeep だけが入る)
+      - type: bind
+        source: ./prometheus/targets
+        target: /etc/prometheus/targets
+        read_only: true
+        bind:
+          create_host_path: false
+      # LiteLLM の /metrics/ 用の鍵(render-targets.sh が作る。無ければ起動を止めて作り忘れに気付かせる)
+      - type: bind
+        source: ./prometheus/secrets
+        target: /etc/prometheus/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+      # 可用性の計算と通知の規則(render-targets.sh が作る。提供時間を .env から入れるため)
+      - type: bind
+        source: ./prometheus/rules
+        target: /etc/prometheus/rules
+        read_only: true
+        bind:
+          create_host_path: false
+      - prometheus-data:/prometheus
+    extra_hosts:
+      # 試験用: 稼働中の vLLM をホストの公開ポート経由で収集する時の宛先(host.docker.internal:<ポート>)
+      - "host.docker.internal:host-gateway"
+    networks:
+      backend:
+        aliases: [prometheus]
+    mem_limit: ${PROMETHEUS_MEM_LIMIT:-1g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── 死活監視(blackbox exporter) ─────────────────────────────────
+  #   Prometheus に頼まれた時に、利用者と同じ経路へ試験のリクエストを送り、成否と所要時間を返す。
+  #   何に送るかは prometheus/targets/probe.json、どう確かめるかは blackbox/blackbox.yml。
+  blackbox:
+    image: prom/blackbox-exporter:v0.27.0@sha256:a50c4c0eda297baa1678cd4dc4712a67fdea713b832d43ce7fcc5f9bea05094d
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+      # 試験のリクエストに付ける鍵(render-targets.sh が作る。無ければ起動を止めて作り忘れに気付かせる)
+      - type: bind
+        source: ./blackbox/secrets
+        target: /etc/blackbox/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      backend:
+        aliases: [blackbox]
+    mem_limit: ${BLACKBOX_MEM_LIMIT:-128m}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9115/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Grafana ──────────────────────────────────────────────────────
+  grafana:
+    # 動作を確かめた版(grafana --version = 13.0.2)を digest で固定する。
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    restart: unless-stopped
+    environment:
+      # 管理者。パスワードはデータベースを初めて作る時だけ効く(後から変える手順は README)
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD を .env に設定する(scripts/gen-env.sh monitoring)}
+      # 署名・暗号化の鍵。既定値は公開されている固定値なので必ず上書きする。
+      # 13.0.2 は [security] と [secrets_manager.encryption.secret_key.v1] の 2 か所で使うため、同じ値を両方に渡す。
+      # データベースを作った後に変えると、保存済みの暗号化された値(データソースの秘密など)が読めなくなる
+      GF_SECURITY_SECRET_KEY: ${GRAFANA_SECRET_KEY:?GRAFANA_SECRET_KEY を .env に設定する(scripts/gen-env.sh monitoring)}
+      GF_SECRETS_MANAGER_ENCRYPTION_SECRET_KEY_V1_SECRET_KEY: ${GRAFANA_SECRET_KEY:?GRAFANA_SECRET_KEY を .env に設定する(scripts/gen-env.sh monitoring)}
+      # 匿名の閲覧(Viewer)。既定は有効。本番は false にする
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS_ENABLED:-true}
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # リバースプロキシの下に置く時の外向きの URL(空なら設定しない)
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-}
+      # ── 外部通信を止める(実行時に社外へ出ない。名前は 13.0.2 の defaults.ini で確認済み) ──
+      GF_ANALYTICS_REPORTING_ENABLED: "false"          # 利用統計の送信(stats.grafana.org)
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"          # 新版の確認(grafana.com)
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"   # プラグインの新版の確認(grafana.com)
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"     # 画面内の意見送信リンク
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"         # 画面からのプラグインの導入・更新(カタログ)
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"           # 起動時の既定プラグインの自動導入(grafana.com へ取りに行く)
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"       # 導入済みプラグインの自動更新
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true" # プラグイン署名の公開鍵の取得(grafana.com)。同梱の鍵で検証する
+      GF_NEWS_NEWS_FEED_ENABLED: "false"               # ニュースの取得
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"           # 外部(snapshots.raintank.io)へのスナップショット公開
+      GF_SECURITY_DISABLE_GRAVATAR: "true"             # 利用者アイコンの取得(gravatar)
+      GF_CLOUD_MIGRATION_ENABLED: "false"              # Grafana Cloud への移行機能
+    ports:
+      # 社内に見せる時は GRAFANA_BIND_ADDR だけを変え、GRAFANA_ANONYMOUS_ENABLED=false にする。
+      # GRAFANA_BIND_ADDR が無い .env では、BIND_ADDR を読む
+      - "${GRAFANA_BIND_ADDR:-${BIND_ADDR:-127.0.0.1}}:${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      # データソース(http://prometheus:9090)とダッシュボード(JSON)のファイル配備
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_started
+    networks:
+      backend:
+        aliases: [grafana]
+    mem_limit: ${GRAFANA_MEM_LIMIT:-1g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+networks:
+  # backend の共有網(scripts/net.sh が作る。この compose では作らない)
+  backend:
+    external: true
+    name: ${BACKEND_NET:-llmops-backend}
+
+volumes:
+  # 実名は llmops-monitoring_prometheus-data / llmops-monitoring_grafana-data
+  prometheus-data:
+  grafana-data:

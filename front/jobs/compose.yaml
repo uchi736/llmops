@@ -1,0 +1,169 @@
+# front/jobs: 最適化・評価ジョブ。利用部門ごとのフロントに 1 式。
+#   常駐 : trigger(Langfuse の画面からの評価起動の受け口+Dify の RAG トレースの grounding 採点)
+#   随時 : optimize / optuna / dify-eval / registry(profile "jobs"。docker compose run --rm で 1 回ずつ流す)
+#   起動 : docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml [-f compose.backend-net.yaml] up -d trigger
+#          (../langfuse/.env を先に渡す。渡さないと Langfuse の鍵が空になり、grounding 採点と dify-eval が動かない)
+#   網   : FRONT_NET(外部網。trigger は別名 jobs-trigger で 80 番を待ち受ける。ホストには公開しない)
+#   接続先: 生成・判定はゲートウェイ(LiteLLM)の論理名。埋め込み・リランカーは backend の vLLM を直接
+#   注意 : 評価セット・データはパッケージに入れない(利用部門ごとのデータ)。EVALSET_DIR / DATA_DIR / OUT_DIR で渡す
+name: ${FRONT_NET:-llmops-front-a}-jobs
+
+# コンテナのログの回転(既定のままだとログが無制限に増える)
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+x-jobs-env: &jobs-env
+  TZ: ${TZ:-Asia/Tokyo}
+  # ── ゲートウェイ(LiteLLM)経由の生成・判定。キーは LiteLLM の仮想キー(評価用のキーを推奨: README) ──
+  #   空のまま渡すとスクリプトの既定値("EMPTY")を潰すため、未設定時は EMPTY を渡す(ゲートウェイは 401 で断る)
+  GATEWAY_API_KEY: ${GATEWAY_API_KEY:-EMPTY}
+  GEN_BASE: ${GEN_BASE:-${GATEWAY_URL:-http://litellm:4000}/v1}
+  GEN_MODEL: ${GEN_MODEL:-llm-std}
+  JUDGE_URL: ${JUDGE_URL:-${GATEWAY_URL:-http://litellm:4000}/v1/chat/completions}
+  JUDGE_MODEL: ${JUDGE_MODEL:-sys-judge}
+  # GEPA の書き換え用モデル(反射 LM)は既定で判定と同じ(JUDGE_URL / JUDGE_MODEL)。変える時だけ run -e REFLECTION_MODEL=... で渡す
+  #   (ここに空の値で書くと、スクリプト側の「判定と同じ」という既定値が空文字で潰れる)
+  # ── 埋め込み・リランカー(backend の vLLM を直接。コンテナ内の待ち受けは 8000 番) ──
+  EMBED_RURI: ${EMBED_RURI:-http://vllm-embed:8000/v1/embeddings}
+  RERANK_EP: ${RERANK_EP:-http://vllm-rerank:8000/v1/rerank}
+  RERANK_MODEL: ${RERANK_MODEL:-cl-nagoya/ruri-v3-reranker-310m}
+  # ── 台帳(MLflow) ──
+  MLFLOW_URI: ${MLFLOW_URI:-http://mlflow:5000}
+  # AUTO_REGISTER=1 の自動登録の後に通す昇格ゲートの差の下限(backend/ledger の手順の --min-delta と同じ値にする)
+  PROMOTE_MIN_DELTA: ${PROMOTE_MIN_DELTA:-5}
+  # ── 記録(このフロントの Langfuse)。鍵は front/langfuse の初期化の鍵と同じ値 ──
+  #   LANGFUSE_BASE_URL と LANGFUSE_HOST の両方に入れる(SDK 5.x は BASE_URL が正、HOST は旧名。
+  #   どちらも無いと SDK はクラウドの既定値へ送ろうとする)
+  LANGFUSE_BASE_URL: ${LANGFUSE_HOST:-http://langfuse-web:3000}
+  LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse-web:3000}
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}}
+  # 結果を開くブラウザ用の URL(ログに出す URL の差し替え用)
+  LANGFUSE_UI_URL: ${LANGFUSE_PUBLIC_URL:-http://localhost:3000}
+  # ── Dify(このフロントの Dify の API) ──
+  DIFY_BASE: ${DIFY_BASE:-http://dify-api:5001/v1}
+  DIFY_API_KEY: ${DIFY_API_KEY:-}
+  # ── データ(コンテナ内のパス。ホスト側は下の volumes で DATA_DIR / EVALSET_DIR / OUT_DIR をつなぐ) ──
+  #   評価セット: /out/evalset/{tune,dev,golden}.jsonl が既定(スクリプト側の既定値。ここに DATA_TRAIN 等を書かない: README の注意)
+  CORPUS: ${CORPUS:-/data/corpus.jsonl}
+  RURI_TOKENIZER: ${RURI_TOKENIZER:-/data/ruri-tokenizer/tokenizer.json}
+  # 検索設定(JSON)。空なら評価セットに焼き込んだ文脈 retrieved[] を使う(無い評価セットでは文脈が空のまま採点される)
+  RETRIEVAL: ${RETRIEVAL:-}
+  OUT_DIR: /out
+  # ── 実行時に社外へ通信しない(イメージにも同じ設定がある) ──
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  REGISTRY_MODEL: ${REGISTRY_MODEL:-qa}
+  REGISTRY_CHECK_MODEL: ${REGISTRY_CHECK_MODEL:-check}
+  MLFLOW_EXPERIMENT: ${MLFLOW_EXPERIMENT:-llmops-p0-qa}
+  MLFLOW_DISABLE_TELEMETRY: "true"
+  DO_NOT_TRACK: "true"
+  GIT_PYTHON_REFRESH: "quiet"   # MLflow が git を探して出す長い警告を止める(イメージに git は入れていない)
+  HF_HUB_OFFLINE: "1"
+
+x-jobs-common: &jobs-common
+  image: llmops-jobs:${JOBS_TAG:-1}
+  build:
+    context: .
+    dockerfile: Dockerfile
+  volumes:
+    - ${OUT_DIR:-./out}:/out
+    - ${EVALSET_DIR:-./evalsets}:/out/evalset
+    - ${DATA_DIR:-./data}:/data:ro
+  networks:
+    front: {}
+
+services:
+  # 常駐: Langfuse の画面の「リモート実験」の受け口(80 番)+ Dify の RAG トレースの grounding 採点(5 分ごと)。
+  #   conductor.py を定時運転なし(SCHEDULE_AT=off)・status.json なしで動かす。ホストには公開しない。
+  trigger:
+    <<: *jobs-common
+    entrypoint: ["python", "/app/conductor.py"]
+    restart: unless-stopped
+    environment:
+      <<: *jobs-env
+      SCHEDULE_AT: ${JOBS_SCHEDULE_AT:-off}   # "02:00" 等にすると毎日 optimize(TASKS)を 1 周回す
+      TASKS: ${JOBS_TASKS:-gepa}
+      RUN_ON_START: "0"
+      REMOTE_TRIGGER_ENABLED: ${REMOTE_TRIGGER_ENABLED:-1}
+      REMOTE_TRIGGER_PORT: "80"   # Langfuse は通知先を 80/443 番に限る
+      # 起動前の確認先(回答の経路が生きているか)。既定はゲートウェイ。同じ機体なら http://vllm-chat:8000/v1/models でも可
+      REMOTE_TRIGGER_GEN_HEALTH: ${GEN_HEALTH_URL:-${GATEWAY_URL:-http://litellm:4000}/health/readiness}
+      SCORER_ENABLED: ${SCORER_ENABLED:-1}
+      STATUS_ENABLED: "0"   # ダッシュボード用の status.json は書かない(README の注意 7)
+    env_file:
+      # Dify のアプリを複数使う時の API キー(DIFY_API_KEY_<名前>=...)。無くてもよい
+      - path: ./dify-apps.env
+        required: false
+    networks:
+      front:
+        aliases: [jobs-trigger]
+    mem_limit: ${JOBS_TRIGGER_MEM_LIMIT:-1g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # 随時: プロンプト最適化(DSPy / GEPA)。AUTO_REGISTER=1 で MLflow に登録し、昇格ゲート(差の下限 PROMOTE_MIN_DELTA、既定 5)まで行う
+  #   docker compose run --rm -e AUTO_REGISTER=1 optimize --optimizer gepa --gepa-budget 250
+  optimize:
+    <<: *jobs-common
+    profiles: [jobs]
+    entrypoint: ["python", "/app/p0_flywheel.py"]
+    command: ["--optimizer", "bootstrap"]
+    environment:
+      <<: *jobs-env
+    mem_limit: ${JOBS_OPTIMIZE_MEM_LIMIT:-4g}
+    logging: *default-logging
+
+  # 随時: 検索設定の最適化(Optuna。埋め込み・リランカーだけを使い、生成は回さない)
+  #   docker compose run --rm optuna --trials 60
+  optuna:
+    <<: *jobs-common
+    profiles: [jobs]
+    entrypoint: ["python", "/app/p2_rag_optuna.py"]
+    command: []
+    environment:
+      <<: *jobs-env
+      DATA: ${OPTUNA_QA:-/out/evalset/q300_spans.jsonl}   # --qa の既定値(根拠の文 gold_span 付きの評価セット)
+    mem_limit: ${JOBS_OPTUNA_MEM_LIMIT:-4g}
+    logging: *default-logging
+
+  # 随時: Dify アプリのオフライン評価(Langfuse のデータセット → Dify → 実験として記録)
+  #   docker compose run --rm dify-eval --dataset <データセット名> --limit 3 --dry-run
+  dify-eval:
+    <<: *jobs-common
+    profiles: [jobs]
+    entrypoint: ["python", "/app/dify_experiment.py"]
+    command: ["--help"]
+    environment:
+      <<: *jobs-env
+    env_file:
+      - path: ./dify-apps.env
+        required: false
+    mem_limit: ${JOBS_DIFY_EVAL_MEM_LIMIT:-1g}
+    logging: *default-logging
+
+  # 随時: MLflow の台帳(champion / challenger の確認・昇格の判定)
+  #   docker compose run --rm registry status
+  registry:
+    <<: *jobs-common
+    profiles: [jobs]
+    entrypoint: ["python", "/app/registry.py"]
+    command: ["status"]
+    environment:
+      <<: *jobs-env
+      # sync-litellm はパッケージでは使わないため、その設定(REGISTRY_BACKENDS 等)は渡さない(README の注意 9)
+    mem_limit: ${JOBS_REGISTRY_MEM_LIMIT:-1g}
+    logging: *default-logging
+
+networks:
+  # フロントの共有網(scripts/net.sh が作る)。langfuse-web / dify-api に名前で届く
+  front:
+    external: true
+    name: ${FRONT_NET:-llmops-front-a}

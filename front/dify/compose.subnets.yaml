@@ -1,0 +1,17 @@
+# Docker の既定のアドレス帯が尽きた機体向けの重ね合わせ(任意)。
+#   いつ: docker compose up が「all predefined address pools have been fully subnetted」で止まった時。
+#   なぜ: Docker は網 1 つに既定で /16 か /20 を割り当て、帯は合わせて約 30 個しかない。Dify はこの層だけで 5 つの網を作る。
+#   どうやって: .env(env.local)の COMPOSE_FILE の末尾に :compose.subnets.yaml を足す。帯は DIFY_SUBNET_BASE(既定 10.250)で変える。
+#               機体の LAN・VPN と重ならない帯を選ぶ(ip -4 route で確認)。機体の管理者が daemon.json の default-address-pools を
+#               広げられるなら、そちらが根本の対処。
+networks:
+  default:
+    ipam: {config: [{subnet: "${DIFY_SUBNET_BASE:-10.250}.1.0/24"}]}
+  dify_data:
+    ipam: {config: [{subnet: "${DIFY_SUBNET_BASE:-10.250}.2.0/24"}]}
+  ssrf_proxy_network:
+    ipam: {config: [{subnet: "${DIFY_SUBNET_BASE:-10.250}.3.0/24"}]}
+  local_sandbox_proxy_network:
+    ipam: {config: [{subnet: "${DIFY_SUBNET_BASE:-10.250}.4.0/24"}]}
+  agent_sandbox_network:
+    ipam: {config: [{subnet: "${DIFY_SUBNET_BASE:-10.250}.5.0/24"}]}

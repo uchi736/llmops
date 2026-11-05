@@ -1,0 +1,261 @@
+# front/langfuse: 記録・評価(Langfuse 3.225.9)。利用部門ごとのフロントに 1 式。
+#   起動: docker compose --env-file .env -f compose.yaml [-f compose.backend-net.yaml] up -d
+#   網  : FRONT_NET(外部網。別名 langfuse-web / langfuse-worker)+ 層の内部網(DB・ClickHouse・Redis・MinIO)
+#   データ: 名前付きボリューム(<プロジェクト名>_langfuse-*)
+#   注意: container_name は書かない(同じ層を複数立てるため)。プロジェクト名はフロント網の名前から作る。
+name: ${FRONT_NET:-llmops-front-a}-langfuse
+
+# web と worker に共通の環境変数
+x-langfuse-env: &langfuse-env
+  # DB の接続文字列に入れるため、利用者名・パスワードは URL で特別な意味を持つ文字(@ : / % # ?)を使わない(16 進を推奨)
+  DATABASE_URL: postgresql://${LANGFUSE_POSTGRES_USER:-langfuse}:${LANGFUSE_POSTGRES_PASSWORD:?LANGFUSE_POSTGRES_PASSWORD を .env に設定する}@langfuse-postgres:5432/${LANGFUSE_POSTGRES_DB:-langfuse}
+  SALT: ${SALT:?SALT を .env に設定する}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY(64 桁の 16 進)を .env に設定する}
+  # 利用統計を送らない(オンプレミス)
+  TELEMETRY_ENABLED: "false"
+  # 複数の網に参加するため、全アドレスで待ち受ける(既定ではコンテナのホスト名 = 1 つの網のアドレスだけで待ち受ける)
+  HOSTNAME: "0.0.0.0"
+  # 判定(LLM-as-a-judge)に社内の推論サーバを使うための SSRF 許可。
+  #   UNSAFE_TRUSTED_PRIVATE_IPS では解除できず、この変数で解除する。ホスト名での許可(…_HOST)も 3.225.9 で有効。
+  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-litellm}
+  LANGFUSE_LLM_CONNECTION_WHITELISTED_IP_SEGMENTS: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_IP_SEGMENTS:-10.0.0.0/8,172.16.0.0/12}
+  # 画面の「リモート実験」から front/jobs の受け口(jobs-trigger の 80 番)を呼ぶための許可。Langfuse は通知先を 80/443 番に限る
+  LANGFUSE_WEBHOOK_WHITELISTED_HOST: ${LANGFUSE_WEBHOOK_WHITELISTED_HOST:-jobs-trigger}
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD を .env に設定する}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${REDIS_AUTH:?REDIS_AUTH を .env に設定する}
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD を .env に設定する}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD を .env に設定する}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_S3_BATCH_EXPORT_ENABLED: "true"
+  LANGFUSE_S3_BATCH_EXPORT_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+  LANGFUSE_S3_BATCH_EXPORT_REGION: auto
+  LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+  LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD を .env に設定する}
+  LANGFUSE_S3_BATCH_EXPORT_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_BATCH_EXPORT_PREFIX: exports/
+  # 時刻帯は設定しない(Langfuse は全コンテナが UTC で動く前提)
+
+# コンテナのログの回転(backend/gateway と同じ。Docker の既定の json-file は上限なしで増え、常駐するとディスクを埋める)
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILE:-5}"
+
+# web と worker の起動順(DB 群が健全になり、バケットができてから)
+x-langfuse-depends: &langfuse-depends
+  langfuse-postgres:
+    condition: service_healthy
+  langfuse-clickhouse:
+    condition: service_healthy
+  langfuse-redis:
+    condition: service_healthy
+  langfuse-minio:
+    condition: service_healthy
+  langfuse-minio-setup:
+    condition: service_completed_successfully
+
+services:
+  langfuse-web:
+    image: langfuse/langfuse:3.225.9@sha256:e78eabb662a50ec422a083c9bebb87914dd18d1dcaa89719c52f3983087fbfe7
+    restart: unless-stopped
+    depends_on: *langfuse-depends
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${LANGFUSE_PORT:-3000}:3000"
+    environment:
+      <<: *langfuse-env
+      DIRECT_URL: postgresql://${LANGFUSE_POSTGRES_USER:-langfuse}:${LANGFUSE_POSTGRES_PASSWORD:?LANGFUSE_POSTGRES_PASSWORD を .env に設定する}@langfuse-postgres:5432/${LANGFUSE_POSTGRES_DB:-langfuse}
+      # ブラウザから開く URL(ログイン後の戻り先などに使う)。社内の DNS 名か IP で書く
+      NEXTAUTH_URL: ${LANGFUSE_PUBLIC_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET を .env に設定する}
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
+      # 利用者の自己登録を止めるなら true(初期化の管理者だけで運用する場合)
+      AUTH_DISABLE_SIGNUP: ${LANGFUSE_AUTH_DISABLE_SIGNUP:-false}
+      # 初期化(起動のたびに upsert。既にあれば変えない)。組織・プロジェクト・API キー・管理者を起動前に決める
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-local-org}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-local}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-local-project}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-default}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-admin}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
+    networks:
+      front:
+        aliases: [langfuse-web]
+      internal: {}
+    mem_limit: ${LANGFUSE_WEB_MEM_LIMIT:-2g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/public/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 180s   # 初回は DB と ClickHouse の移行(migration)に時間がかかる
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3.225.9@sha256:92354c82fc0bf675ac2271bc2bce0cc1e17bdbc12611eedbcd11d2d44ee81fd4
+    restart: unless-stopped
+    # web が DB の移行(prisma migrate)を終えてから起動する。先に起動すると、起動時の既定の評価テンプレートの書き込みが
+    # 「column type does not exist」で失敗したまま再試行されず、評価ルールの作成が 404 になる
+    depends_on:
+      <<: *langfuse-depends
+      langfuse-web:
+        condition: service_healthy
+    environment:
+      <<: *langfuse-env
+    networks:
+      front:
+        aliases: [langfuse-worker]
+      internal: {}
+    mem_limit: ${LANGFUSE_WORKER_MEM_LIMIT:-2g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3030/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  langfuse-postgres:
+    image: postgres:16.13
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${LANGFUSE_POSTGRES_USER:-langfuse}
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:?LANGFUSE_POSTGRES_PASSWORD を .env に設定する}
+      POSTGRES_DB: ${LANGFUSE_POSTGRES_DB:-langfuse}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - langfuse-postgres-data:/var/lib/postgresql/data
+    networks: [internal]
+    mem_limit: ${LANGFUSE_POSTGRES_MEM_LIMIT:-1g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD を .env に設定する}
+      CLICKHOUSE_DB: default
+    volumes:
+      - langfuse-clickhouse-data:/var/lib/clickhouse
+      - langfuse-clickhouse-logs:/var/log/clickhouse-server
+    networks: [internal]
+    mem_limit: ${LANGFUSE_CLICKHOUSE_MEM_LIMIT:-4g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  langfuse-redis:
+    image: redis:7.4.8
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_AUTH:?REDIS_AUTH を .env に設定する}
+    # パスワードはコマンド行に展開せず、コンテナ内の環境変数から渡す($$ は compose の展開を避ける書き方)。
+    #   healthcheck も redis-cli -a ではなく REDISCLI_AUTH で渡す(-a だと値がプロセスの引数に載り、ホストの ps から見える)
+    # 待ち行列(BullMQ)を追い出さないよう noeviction(Langfuse の推奨)
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory ${LANGFUSE_REDIS_MAXMEMORY:-512mb} --maxmemory-policy ${LANGFUSE_REDIS_MAXMEMORY_POLICY:-noeviction}
+    volumes:
+      - langfuse-redis-data:/data
+    networks: [internal]
+    mem_limit: ${LANGFUSE_REDIS_MEM_LIMIT:-768m}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # S3 互換の保存先(イベントの原本・メディア・一括出力)。
+  #   既定は Chainguard 版(両アーキテクチャ・sh と mc を同梱)。Docker Hub の minio/minio と minio/mc は公開が終わり取得できない。
+  #   公式版の minio/minio:RELEASE.2025-09-07T16-13-09Z を使うなら、取得済みの機体から docker save / load して LANGFUSE_MINIO_IMAGE を変える(README)。
+  langfuse-minio:
+    image: ${LANGFUSE_MINIO_IMAGE:-cgr.dev/chainguard/minio@sha256:3c60a2a8c4d33409a9bc7a623a7fcbfb4605adc3d89422d2f53b3f673a6e5597}
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9090"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD を .env に設定する}
+    volumes:
+      - langfuse-minio-data:/data
+    networks: [internal]
+    mem_limit: ${LANGFUSE_MINIO_MEM_LIMIT:-1g}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # バケットを作る使い捨てのコンテナ(冪等。既にあれば何もしない)。
+  #   接続先と鍵は mc の環境変数 MC_HOST_local で渡す(mc alias set の引数に書くと、値がホストの ps から見える)
+  langfuse-minio-setup:
+    image: ${LANGFUSE_MC_IMAGE:-cgr.dev/chainguard/minio@sha256:3c60a2a8c4d33409a9bc7a623a7fcbfb4605adc3d89422d2f53b3f673a6e5597}
+    restart: "no"
+    depends_on:
+      langfuse-minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD を .env に設定する}
+      BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+      HOME: /tmp   # mc の設定の置き場(非 root で動くイメージでも書ける場所)
+    entrypoint:
+      - sh
+      - -c
+      - MC_HOST_local="http://$$MINIO_ROOT_USER:$$MINIO_ROOT_PASSWORD@langfuse-minio:9000" mc mb --ignore-existing "local/$$BUCKET" && echo 'bucket ready'
+    networks: [internal]
+    mem_limit: ${LANGFUSE_MINIO_SETUP_MEM_LIMIT:-256m}
+    logging: *default-logging
+
+networks:
+  # フロントの共有網(scripts/net.sh が作る)。Dify・ジョブ(jobs-trigger)と名前で届く
+  front:
+    external: true
+    name: ${FRONT_NET:-llmops-front-a}
+  # 層の内部網。DB・ClickHouse・Redis・MinIO はここだけに置き、外へ出さない
+  internal:
+    internal: true
+
+volumes:
+  langfuse-postgres-data:
+  langfuse-clickhouse-data:
+  langfuse-clickhouse-logs:
+  langfuse-redis-data:
+  langfuse-minio-data:

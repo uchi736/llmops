@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="共通LLMの品質評価と切替を実装するための工程表、PR別の変更内容、受入試験、移行・復旧計画。">
+<title>コード修正実行計画書 ｜ 共通LLMの品質評価・切替 ｜ llmops-stack</title>
+<style>:root{--ink:#152d44;--sub:#52667b;--teal:#087e78;--line:#d9e2ea;--pale:#f4f7fa;--phase:9rem;--job:22rem;--role:7rem;--nav:59px;color:var(--ink);font:100%/1.76 -apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Kaku Gothic ProN","Yu Gothic UI",Meiryo,"Noto Sans CJK JP",sans-serif;scroll-padding-top:calc(var(--nav) + 24px)}
+*{box-sizing:border-box}
+body,h1,h2,h3,h4,p,dl,dd,ol,pre{margin:0}
+body{background:#fff;overflow-wrap:anywhere}
+.wrap{width:min(1160px,91%);margin:auto}
+a{color:inherit;text-decoration:none}
+button,select{font:inherit;color:inherit;cursor:pointer;background:white}
+a:focus-visible,button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #36a9cc;outline-offset:-3px}
+svg{flex:none}
+button svg,.callout svg{width:19px;height:19px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+button,.filter select{font-size:.9rem;font-weight:600;border:1px solid #cdd8e0;border-radius:7px;padding:7px 14px}
+button{display:inline-flex;justify-content:center;align-items:center;gap:7px;white-space:nowrap}
+button:hover,.filter select:hover{background:#f1f6f8;border-color:#9dafbe}
+.dark{color:#fff;background:#173851;border-color:#173851}
+.dark:hover{background:#254f6d}
+header{border-bottom:1px solid var(--line)}
+.topbar,.brand,.actions,.title,.intro,nav .wrap,.legend,.eyebrow,.callout,footer .wrap,.filter{display:flex;align-items:center}
+.topbar{height:70px}
+.brand{gap:10px;font:700 1.28rem/1.2 system-ui,sans-serif;letter-spacing:-.035em}
+.docname{margin-left:22px;padding-left:22px;border-left:1px solid var(--line);color:var(--sub);font-size:.9rem}
+.actions{gap:10px;margin-left:auto}
+.intro{justify-content:space-between;gap:32px;padding:40px 0 29px}
+.eyebrow{color:var(--teal);font-size:.95rem;letter-spacing:.06em;font-weight:700;gap:12px}
+.eyebrow:before{content:"";height:3px;background:var(--teal);width:27px}
+h1{font-size:clamp(2rem,3vw,2.65rem);line-height:1.36;letter-spacing:.018em;margin:8px 0 11px}
+.lead,.note,footer,.period,.owner{color:var(--sub)}
+.meta{border-left:1px solid var(--line);padding-left:32px;display:grid;grid-template-columns:auto auto;column-gap:24px;row-gap:7px;align-items:center;font-size:.91rem;flex:none}
+.meta dt{color:var(--sub)}
+.meta dd{font-weight:600}
+code,pre,.ref,.prid,.tests th[scope]{font-family:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-variant-numeric:tabular-nums}
+code{color:#105c65;font-size:.93em;overflow-wrap:anywhere}
+.draft{font-size:.84rem;color:#006a62;background:#e2f6f1;padding:3px 9px;border-radius:4px;margin-right:6px}
+nav{position:sticky;top:0;background:white;z-index:5;border-bottom:1px solid var(--line)}
+nav .wrap{gap:34px;white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+nav a{font-weight:600;color:var(--sub);border-bottom:3px solid transparent;line-height:1.5;padding:16px 2px;font-size:.97rem}
+nav a[aria-current],nav a:hover{color:var(--teal);border-color:var(--teal)}
+section.wrap{padding:42px 0 46px}
+section.wrap:first-of-type{padding-top:32px}
+section+section{border-top:1px solid var(--line)}
+.title,footer .wrap{justify-content:space-between;gap:12px}
+h2,h3,h4{line-height:1.45;font-weight:700}
+h2{font-size:1.56rem;letter-spacing:.01em}
+h3{font-size:1.21rem;margin:36px 0 12px}
+h4{font-size:1rem;margin:0 0 10px}
+.legend{gap:14px;font-weight:600;color:var(--sub);font-size:.93rem}
+.legend span{height:16px;width:1px;background:var(--line)}
+.note{margin:7px 0 19px}
+.c0{--color:#08796f;--bar:#15988d;--tint:#e4f6f2}
+.c1{--color:#2d60ac;--bar:#467acc;--tint:#eaf1fc}
+.c2{--color:#6851ab;--bar:#8066bf;--tint:#f0edfb}
+.c3{--color:#a24d20;--bar:#cf7137;--tint:#fff0e7}
+.gantt{overflow:hidden;border:1px solid #d2dee7;border-radius:10px;font-size:.94rem}
+.charthead,.group,.task,.weeks,.track{display:grid;align-items:center}
+.charthead{grid-template-columns:var(--phase) var(--job) var(--role) 1fr;background:var(--pale);height:42px;font-size:.875rem;font-weight:600;color:#465d73}
+.charthead>div:not(.weeks),.task .ref,.stage{padding-left:20px}
+.weeks,.track{grid-template-columns:repeat(8,minmax(0,1fr));height:100%;text-align:center}
+.weeks b{font-weight:600}
+.weeks b,.track{border-left:1px solid var(--line)}
+.group{grid-template-columns:var(--phase) 1fr;border-top:1px solid var(--line)}
+.task{grid-template-columns:5.25rem calc(var(--job) - 5.25rem) var(--role) minmax(0,1fr);min-height:50px}
+.stage{font-weight:700;color:var(--color);display:flex;align-items:center;gap:11px;align-self:stretch}
+.stage i{display:block;width:4px;height:32px;background:var(--bar);border-radius:2px}
+.pair{border-left:1px solid var(--line);min-width:0}
+.task+.task{border-top:1px solid #e7edf2}
+.ref{color:#5a6b7e;font-size:.866rem;letter-spacing:.015em}
+.taskname{font-weight:600;padding-right:6px}
+.owner,.period{font-size:.875rem}
+.task .owner{padding-left:19px}
+.track{background:linear-gradient(90deg,transparent calc(100% - 1px),#e3ebf1 0) left/12.5% 100%;margin-right:-1px}
+.track span{display:flex;align-items:center;justify-content:center;background:var(--tint);color:var(--color);border-radius:5px;box-shadow:inset 3px 0 var(--bar);margin:0 5px;white-space:nowrap;font-weight:600;font-size:.82rem;height:28px}
+.smperiod{display:none}
+.task:hover,.task:focus-visible{background:#f6f9fc}
+.task:hover .taskname,.task:focus-visible .taskname{color:var(--color);text-decoration:underline;text-underline-offset:4px}
+.task:hover .track span{background:var(--color);color:#fff;box-shadow:none}
+.callout{padding:15px 20px;gap:12px;align-items:flex-start;background:#f0f8f7;margin-top:20px;border-radius:7px;color:#274f53}
+.callout svg{margin-top:5px;color:var(--teal)}
+.prs{border-top:1px solid var(--line)}
+.pr{border-bottom:1px solid var(--line)}
+summary{list-style:none;display:grid;align-items:center;gap:16px;grid-template-columns:72px 1fr 8rem 7rem 18px;cursor:pointer;padding:17px 12px}
+summary::-webkit-details-marker{display:none}
+summary:hover{background:var(--pale)}
+.pr[open] summary{background:var(--tint)}
+.prid,.testid,.tests td a{background:var(--tint);color:var(--color);padding:3px 8px;border-radius:5px;text-align:center;font-size:.9rem;white-space:nowrap}
+.pr[open] .prid{background:white}
+.chev,.filter:after{border-bottom:2px solid currentColor;border-right:2px solid currentColor;transform:rotate(45deg);width:9px;height:9px;margin-bottom:4px;display:block}
+.pr[open] .chev{transform:rotate(225deg);margin:4px 0 0}
+.pr:target{border-color:var(--color)}
+.inside{padding:24px 24px 32px}
+.duo{display:grid;grid-template-columns:1.55fr 1fr;gap:28px;margin:17px 0}
+.files{background:var(--pale);padding:18px 20px;border-radius:6px}
+.files code{font-size:.875rem;display:block;line-height:1.75}
+.files h4:not(:first-child){margin-top:15px}
+.inside dl,.rules{display:grid;grid-template-columns:8rem 1fr;gap:12px 20px;padding-top:20px;border-top:1px solid var(--line)}
+.inside dt,.rules dt{font-weight:700}
+.testlinks{display:flex;gap:9px;flex-wrap:wrap}
+.testid,.tests td a{font-weight:600;font-size:.88rem}
+.testid:hover,.tests td a:hover,footer a:hover{text-decoration:underline}
+ol{padding-left:1.6rem}
+li{padding-left:.3rem}
+li+li{margin-top:9px}
+li::marker{color:var(--teal);font-weight:700}
+pre{white-space:pre-wrap;background:#122f43;margin:17px 0;padding:17px 22px;border-radius:8px}
+pre code{color:#e0f7f5}
+table{width:100%;border-spacing:0;line-height:1.65;border:1px solid var(--line);border-radius:9px;overflow:hidden;margin:19px 0}
+th,td{text-align:left;padding:13px 16px;border-top:1px solid var(--line);vertical-align:top}
+thead th{background:var(--pale);border-top:0;font-size:.9rem}
+tbody th{width:15%;font-weight:600}
+.simple td:last-child{width:22%;color:var(--sub)}
+.tests th:first-child{width:7%}
+.tests td:nth-child(2){width:36%}
+.tests td:last-child{width:18%}
+.tests td a{display:inline-block;background:#edf4f8;color:#25526a;margin:0 4px 4px 0}
+.tests tr:target{background:#edfaf6}
+h2 small{color:var(--sub);font-size:1rem;margin-left:6px}
+.filter{position:relative;gap:10px;color:var(--sub);font-size:.9rem}
+.filter select{appearance:none;width:18rem;max-width:65vw;padding-right:33px;overflow:hidden;text-overflow:ellipsis}
+.filter:after{content:'';position:absolute;right:16px;pointer-events:none}
+.rules{margin-top:19px;border-bottom:1px solid var(--line);padding-bottom:22px}
+.closing{margin-top:25px}
+footer{background:var(--pale);font-size:.91rem}
+footer .wrap{padding:22px 0}
+footer a{font-weight:600;flex:none}
+[hidden]{display:none!important}
+@media screen and (max-width:1160px){
+ :root{--phase:8rem;--job:19rem;--role:6rem}
+ .wrap{width:94%}
+ .charthead>div:not(.weeks),.task .ref,.stage,.task .owner{padding-left:12px}
+ .task{grid-template-columns:4.25rem calc(var(--job) - 4.25rem) var(--role) minmax(0,1fr)}
+ .track span{font-size:.78rem;margin:0 3px}
+ .meta{padding-left:22px;column-gap:16px}
+}
+@media screen and (max-width:1000px){
+ .intro{display:block;padding:30px 0 20px}
+ .meta{display:flex;flex-wrap:wrap;border:0;padding:0;gap:8px 14px;margin-top:17px}
+ .meta dt:not(:first-child){border-left:1px solid var(--line);padding-left:14px}
+ .meta dt:first-child{display:none}
+ .track,.charthead{display:none}
+ .group:first-of-type{border-top:0}
+ .task{grid-template-columns:5rem 1fr 7rem 6rem;padding:5px 0}
+ .smperiod{display:inline;justify-self:center;color:var(--color);font-weight:600;font-size:.88rem}
+ .inside{padding:20px 8px}
+ .duo{grid-template-columns:1fr}
+}
+@media screen and (max-width:740px){
+ :root{--nav:52px}
+ .wrap{width:90%}
+ .topbar{height:60px}
+ .brand{font-size:1.08rem;gap:6px}
+ .brand svg{width:29px;height:29px}
+ .docname,.actions button span,.filter span{display:none}
+ .actions{gap:7px}
+ .actions button{height:39px;width:39px;padding:6px}
+ .intro{padding:25px 0 12px}
+ .eyebrow{font-size:.89rem}
+ h1{font-size:clamp(1.45rem,6.45vw,2rem)}
+ .meta{font-size:.85rem;gap:7px 12px}
+ .meta dt,.meta dt:not(:first-child){display:none}
+ .meta code{font-size:.86rem}
+ nav .wrap{gap:21px}
+ nav a{padding:13px 0;font-size:.91rem}
+ section.wrap,section.wrap:first-of-type{padding:28px 0 34px}
+ h2{font-size:1.28rem}
+ h3{font-size:1.12rem;margin-top:30px}
+ .legend{font-size:.84rem;gap:7px}
+ .title{flex-wrap:wrap;gap:8px}
+ .note{margin:10px 0 14px}
+ .group{display:block}
+ .stage{gap:7px;background:var(--tint);padding:7px 12px;font-size:.9rem}
+ .stage i{height:16px;width:3px}
+ .pair{border:0}
+ .task{padding:10px 13px;grid-template-columns:auto auto 1fr;gap:4px 12px}
+ .taskname{font-size:1rem;grid-row:2;grid-column:1/-1}
+ .smperiod{justify-self:end}
+ .task .owner,.task .ref{padding:0}
+ .callout{padding:13px;gap:8px}
+ summary{grid-template-columns:auto 1fr 12px;gap:6px 10px;padding:14px 8px}
+ summary strong{grid-area:2/1/3/3}
+ summary .owner{display:none}
+ summary .chev{grid-area:1/3/3/4}
+ .inside dl,.rules{grid-template-columns:1fr;gap:5px}
+ .inside dd,.rules dd{margin-bottom:12px}
+ .inside dt,.rules dt{color:var(--teal)}
+ .files{padding:13px}
+ .title button{padding:6px 9px;font-size:.88rem}
+ table,tbody,th,td,tr{display:block}
+ table thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+ tbody tr{padding:14px}
+ tbody tr+tr{border-top:1px solid var(--line)}
+ tbody th,tbody td,.simple td:last-child,.tests th:first-child,.tests td:nth-child(2),.tests td:last-child{width:100%;padding:0;border:none}
+ tbody th{color:var(--teal);margin-bottom:5px}
+ tbody td+td{margin-top:8px}
+ .tests td:nth-child(3):before{content:"期待結果　";color:var(--sub);font-weight:600;font-size:.9rem}
+ .tests td a{margin-bottom:0}
+ .filter select{width:100%;max-width:90vw}
+ .filter{width:100%}
+ footer .wrap{flex-wrap:wrap}
+}
+@media print{
+ @page{size:A4;margin:14mm}
+ :root{font-size:10pt;--job:19rem;--phase:8rem;--role:6rem}
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ body{line-height:1.55}
+ .wrap{width:100%}
+ .actions,nav,#expand,.filter,.chev,footer a,.testlinks:empty{display:none}
+ .topbar{height:42px}
+ .intro{display:block;padding:18px 0}
+ .meta{display:flex;gap:9px;border:0;padding:0}
+ .lead{margin-bottom:10px}
+ .legend{font-size:1rem}
+ .charthead{display:grid}
+ .group{display:grid}
+ .task{min-height:41px;grid-template-columns:4.75rem calc(var(--job) - 4.75rem) var(--role) 1fr}
+ .track{display:grid}
+ .smperiod{display:none}
+ .track span{font-size:.83rem}
+ .charthead>div:not(.weeks),.task .ref,.stage,.task .owner{padding-left:6px}
+ .taskname{font-size:.96rem;grid-area:auto}
+ section.wrap{padding:10px 0 15px;border:0}
+ section+section,.pr+.pr{break-before:page}
+ .pr{break-inside:avoid}
+ .inside{padding:12px 0}
+ .inside dl{padding-top:12px;gap:6px;grid-template-columns:7rem 1fr}
+ .duo{display:block}
+ .files{margin-top:12px;padding:8px 12px}
+ .files h4{margin:4px 0!important}
+ .files code{display:inline;font-size:.85rem}
+ .files code+code:before{content:'  /  ';color:#7d9198}
+ .pr .owner{display:block}
+ .pr summary{display:flex;padding:10px}
+ .pr summary strong{margin-right:auto}
+ h3,summary,h4{break-after:avoid}
+ table{display:table;font-size:.92rem;line-height:1.45}
+ thead,table thead{display:table-header-group;position:static;clip-path:none;width:auto;height:auto}
+ tbody{display:table-row-group}
+ tr,.tests tr[hidden]{display:table-row!important;break-inside:avoid}
+ th,td{display:table-cell;padding:6px 7px}
+ .tests td a{font-size:.82rem;padding:1px 4px;margin:0 2px 3px}
+ .tests td:nth-child(3):before{display:none}
+ pre,.callout,li,.rules,dt,dd{break-inside:avoid}
+ .closing{margin:10px 0}
+}
+@media print{
+ .prs+h3{break-before:page}
+ .topbar{border:0}
+ .note{margin-bottom:12px}
+ .track span{font-size:.78rem;margin:0 2px}
+ .tests{table-layout:fixed}
+ .tests thead th:nth-child(1){width:7%}
+ .tests thead th:nth-child(2){width:34%}
+ .tests thead th:nth-child(3){width:41%}
+ .tests thead th:nth-child(4){width:18%}
+ .tests td,.tests th{font-size:9pt;padding:5px 6px}
+ .tests td a{font-size:7.8pt;padding:1px 2px}
+}
+</style>
+</head>
+<body id="top">
+<header><div class="wrap topbar">
+<a class="brand" href="#top" aria-label="llmops-stack ページ先頭"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><path fill="#122e4a" d="m1 25 17-9 17 9-17 9z"/><path stroke="#fff" stroke-width="2" fill="#159f96" d="M0 18 18 8l18 10-18 10z"/><path stroke="#fff" stroke-width="2" fill="#174067" d="M0 11 18 1l18 10-18 10z"/></svg>llmops-stack</a>
+<span class="docname">開発ドキュメント</span>
+<div class="actions">
+<button id="save" aria-label="HTMLを保存" title="HTMLを保存"><svg viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v6h5M9 13l-2 2 2 2m6-4 2 2-2 2m-2.5-5-1 6"/></svg><span>HTMLを保存</span></button>
+<button class="dark" id="print" aria-label="印刷またはPDFで保存" title="印刷またはPDFで保存"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1"/></svg><span>印刷・PDF</span></button>
+</div></div></header>
+<main>
+<div class="wrap intro">
+<div class="subject"><p class="eyebrow">共通LLMの品質評価・切替</p>
+<h1>コード修正実行計画書</h1>
+<p class="lead">1領域での計測から、本社の採否判定と切替・復旧演習までを4段階で進める。</p></div>
+<dl class="meta">
+<dt>文書の状態</dt><dd><span class="draft">初版案 v0.1</span> 実装前</dd>
+<dt>基準コミット</dt><dd><code>36bc72f</code></dd>
+<dt>作成日</dt><dd>2026年12月13日</dd>
+</dl>
+</div>
+<nav aria-label="ページ内の目次"><div class="wrap"><a href="#schedule" aria-current="location">工程表</a><a href="#tasks">PR別の変更内容</a><a href="#accept">受入試験</a><a href="#rollout">移行・復旧</a><a href="#decisions">決定事項と前提</a></div></nav>
+<section class="wrap" id="schedule">
+<div class="title"><h2>実装スケジュール</h2><div class="legend">8週間の想定 <span></span> 8件のPR案</div></div>
+<p class="note">領域側と基盤側が1名ずつ並行して進める場合の目安。各行から変更内容を確認できます。</p>
+<div class="gantt">
+<div class="charthead"><div>工程</div><div>変更内容</div><div>主担当</div><div class="weeks"><b>1週</b><b>2週</b><b>3週</b><b>4週</b><b>5週</b><b>6週</b><b>7週</b><b>8週</b></div></div>
+<div class="group c0"><div class="stage"><i></i>計測と保存</div><div class="pair"><a class="task" href="#pr1" aria-label="PR-01 実験データの保存先を分離、基盤、第1〜2週の詳細"><span class="ref">PR-01</span><span class="taskname">実験データの保存先を分離</span><span class="owner">基盤</span><span class="track"><span style="grid-column:1/3">第1〜2週</span></span><span class="smperiod">第1〜2週</span></a><a class="task" href="#pr2" aria-label="PR-02 取得漏れと採点失敗を修正、領域、第1〜2週の詳細"><span class="ref">PR-02</span><span class="taskname">取得漏れと採点失敗を修正</span><span class="owner">領域</span><span class="track"><span style="grid-column:1/3">第1〜2週</span></span><span class="smperiod">第1〜2週</span></a></div></div><div class="group c1"><div class="stage"><i></i>比較の準備</div><div class="pair"><a class="task" href="#pr3" aria-label="PR-03 評価セットの版を確定、領域、第3週の詳細"><span class="ref">PR-03</span><span class="taskname">評価セットの版を確定</span><span class="owner">領域</span><span class="track"><span style="grid-column:3/4">第3週</span></span><span class="smperiod">第3週</span></a><a class="task" href="#pr4" aria-label="PR-04 配信経路の照合と公開評価、基盤、第3〜4週の詳細"><span class="ref">PR-04</span><span class="taskname">配信経路の照合と公開評価</span><span class="owner">基盤</span><span class="track"><span style="grid-column:3/5">第3〜4週</span></span><span class="smperiod">第3〜4週</span></a></div></div><div class="group c2"><div class="stage"><i></i>比較と集約</div><div class="pair"><a class="task" href="#pr5" aria-label="PR-05 固定入力で現行・候補を比較、領域、第4〜5週の詳細"><span class="ref">PR-05</span><span class="taskname">固定入力で現行・候補を比較</span><span class="owner">領域</span><span class="track"><span style="grid-column:4/6">第4〜5週</span></span><span class="smperiod">第4〜5週</span></a><a class="task" href="#pr6" aria-label="PR-06 本社台帳と結果の受け渡し、基盤・領域、第5〜6週の詳細"><span class="ref">PR-06</span><span class="taskname">本社台帳と結果の受け渡し</span><span class="owner">基盤・領域</span><span class="track"><span style="grid-column:5/7">第5〜6週</span></span><span class="smperiod">第5〜6週</span></a></div></div><div class="group c3"><div class="stage"><i></i>判定と復旧</div><div class="pair"><a class="task" href="#pr7" aria-label="PR-07 採否判定と承認を分離、本社・基盤、第7週の詳細"><span class="ref">PR-07</span><span class="taskname">採否判定と承認を分離</span><span class="owner">本社・基盤</span><span class="track"><span style="grid-column:7/8">第7週</span></span><span class="smperiod">第7週</span></a><a class="task" href="#pr8" aria-label="PR-08 切替・復旧の総合演習、基盤・本社、第8週の詳細"><span class="ref">PR-08</span><span class="taskname">切替・復旧の総合演習</span><span class="owner">基盤・本社</span><span class="track"><span style="grid-column:8/9">第8週</span></span><span class="smperiod">第8週</span></a></div></div>
+</div>
+<div class="callout"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg><p><b>第8週のゴールは、検証環境での復旧確認です。</b> 本番の切替日は受入試験と本社承認を経て別途決めます。</p></div>
+</section>
+<section id="tasks" class="wrap">
+<div class="title"><h2>PR別の変更内容</h2><button id="expand" aria-expanded="false">すべて開く</button></div>
+<p class="note">PR番号はレビュー単位を示す仮の番号です。ファイルのパスはリポジトリのルートを基準にしています。</p>
+<div class="prs"><details class="pr c0" id="pr1">
+    <summary><b class="prid">PR-01</b><strong>実験データの保存先を分離</strong><span class="owner">基盤</span><span class="period">第1〜2週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　着手時の構成確認</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>自動登録の有無にかかわらず、DSPy の自動記録・成果物・Optuna の記録先を領域内に限定する。領域用の MLflow が未設定なら領域内のディスクへ保存する。</li><li>定時処理の <code>AUTO_REGISTER</code> 強制を外す。成果物と採用版の参照先を領域・アプリ・ノード・実行版で分け、却下した候補で旧版を上書きしない。</li><li>フロントから共通 MLflow への直接書き込みを遮断し、中央へのトレース転送を無効にする。ゲートウェイ・推論・監視の正常系と例外系でテスト本文の残留を点検する。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>front/jobs/app/p0_flywheel.py</code><code>front/jobs/app/p3_check.py</code><code>front/jobs/app/p2_rag_optuna.py</code><code>front/jobs/app/registry.py</code><code>front/jobs/app/conductor.py</code><code>front/jobs/compose.yaml</code><code>front/jobs/compose.backend-net.yaml</code><code>front/jobs/.env.example</code><code>backend/ledger/compose.yaml</code><code>backend/gateway/config/litellm.yaml</code><code>backend/serve/compose.yaml</code><h4>新しく作るファイル案</h4><code>front/jobs/app/tracking.py</code><code>tests/test_tracking.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>手動・定時の両方で、共通側のログ・DB・成果物に識別用の文字列が残らない。アプリの採用版を変えても本番経路と共通の採否は変わらない。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T04">T04</a><a class="testid" href="#T08">T08</a></dd><dt>切り戻し</dt><dd>定期最適化を停止し、領域内保存だけを継続する。共通への直接送信を再開しない。</dd></dl></div></details><details class="pr c0" id="pr2">
+    <summary><b class="prid">PR-02</b><strong>取得漏れと採点失敗を修正</strong><span class="owner">領域</span><span class="period">第1〜2週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　架空データで開始。実データの試行は PR-01 完了後</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>取得期間の終端を決め、全ページを処理待ちに登録してから取得済み時刻を更新する。領域内の SQLite で未完了分と遅着を再照会し、トレース・ノード実行・指標・採点版で重複を防ぐ。</li><li>アプリの分岐から検索不要、文書ゼロ、記録欠損、適用不明を判別する。判定器の形式不正・タイムアウトは採点失敗として記録し、数値を書かない。書き戻しの成否が不明なら照合後に再試行する。</li><li>回帰集計では片側の失敗を出題数に残し、有効対がゼロのときは理由を返す。発話内の最長タグから根拠を推定する処理は正式比較に使用しない。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>front/jobs/app/langfuse_scorer.py</code><code>front/jobs/app/conductor.py</code><code>front/jobs/app/regression_check.py</code><code>front/jobs/app/fetch_experiment_run.py</code><code>front/dify/README.md</code><h4>新しく作るファイル案</h4><code>front/jobs/app/trace_state.py</code><code>tests/test_scorer.py</code><code>tests/test_regression.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>1ページ20件で新着21件を各1回だけ処理できる。文書の遅着と途中停止から復帰でき、判定不能の0点化とゼロ除算を再現しない。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T02">T02</a><a class="testid" href="#T03">T03</a><a class="testid" href="#T10">T10</a></dd><dt>切り戻し</dt><dd>新しい書き戻しを止める。旧状態と新しい処理待ち一覧を残し、未送信・送信済みの照合後に再開する。</dd></dl></div></details><details class="pr c1" id="pr3">
+    <summary><b class="prid">PR-03</b><strong>評価セットの版を確定</strong><span class="owner">領域</span><span class="period">第3週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-01・02</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>アプリ・ノードごとに生成直前の指示、履歴、変数、提示順の文書と版、ツール結果、生成条件を確認する。観測が不足するアプリだけ領域内で記録を補う。出所不明の入力は保留する。</li><li>実験・監視・採点・開発を除外し、秘密情報や識別情報を置換する。Good・Bad や正解を必須にせず、同一会話・類似問題群をまとめて最適化用と正式比較用に分割する。</li><li>通常例の抽出率と重みを固定し、難例・重大回帰を別集計にする。領域責任者の点検後に版と照合値を固定する。削除依頼時は該当版を停止し、削除を優先して新版を作る。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>front/jobs/compose.yaml</code><code>front/jobs/README.md</code><code>front/dify/README.md</code><h4>新しく作るファイル案</h4><code>front/jobs/app/build_evalset.py</code><code>front/jobs/app/capture_input.py</code><code>tests/test_evalset.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>質問の元回答を正解にも再入力にも使わず、固定した入力を再読込できる。選別前の取得率と確定後の件数を別々に出せる。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T01">T01</a><a class="testid" href="#T02">T02</a><a class="testid" href="#T03">T03</a><a class="testid" href="#T11">T11</a></dd><dt>切り戻し</dt><dd>該当版を利用停止とし、未実行の依頼を止める。削除対象を復元せず、承認済みの新版で双方を再測定する。</dd></dl></div></details><details class="pr c1" id="pr4">
+    <summary><b class="prid">PR-04</b><strong>配信経路の照合と公開評価</strong><span class="owner">基盤</span><span class="period">第3〜4週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-01・候補の配信枠・公開問題の選定</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>取得した重みのコミット、量子化、配信イメージ、会話テンプレート、生成条件を記録する。通常起動の既定値を保ち、正式比較では <code>SERVE_STG_*</code> と <code>SERVE_JUDGE_*</code> の明示と実体の一致を検証する。</li><li>本番 <code>llm-std</code>、候補 <code>llm-std-stg</code>、判定器 <code>sys-judge</code> を照合する。現行と候補が同じ実体・設定なら中止し、判定器が生成モデルと同じ場合は独立確認まで保留する。</li><li>公開問題の出題範囲・版・採点手順を固定し、自社環境で初期値を保存する。候補の専用配信枠を確保する。機器・負荷をそろえられない場合は性能判定を保留する。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>backend/serve/scripts/fetch-models.sh</code><code>backend/serve/README.md</code><code>backend/gateway/compose.yaml</code><code>backend/gateway/.env.example</code><code>backend/gateway/README.md</code><h4>新しく作るファイル案</h4><code>backend/evaluation/preflight.py</code><code>backend/evaluation/public_benchmark.py</code><code>tests/test_preflight.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>3経路を実体まで特定でき、未設定や同一構成の誤比較を防げる。初期値と測定条件を照合できる。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T05">T05</a><a class="testid" href="#T11">T11</a></dd><dt>切り戻し</dt><dd>候補への試験要求を止め、検証用の経路だけを元に戻す。評価 ID を無効化して本番と判定器の実体を確認する。</dd></dl></div></details><details class="pr c2" id="pr5">
+    <summary><b class="prid">PR-05</b><strong>固定入力で現行・候補を比較</strong><span class="owner">領域</span><span class="period">第4〜5週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-03。第4週は模擬応答を使い、実測は PR-04 完了後</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>確定版から同一の入力を再生し、元回答・採点理由を排除する。検索と業務操作を再実行しない。Dify アプリ全体の回帰試験は既存の <code>dify_experiment.py</code> に残す。</li><li>回答のモデル名を伏せ、対で判定するときは提示順を入れ替える。判定器、指示、採点コード、集計方法の照合値を開始時と終了時に確認し、変更があれば評価を無効化する。</li><li>有効対で品質差と推定区間を求め、未回答・生成失敗は各モデルの全出題数を分母にする。採点失敗、適用外、欠損も別に報告し、重大回帰は問題ごとに確認する。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>front/jobs/compose.yaml</code><code>front/jobs/compose.backend-net.yaml</code><code>front/jobs/.env.example</code><code>front/jobs/README.md</code><h4>新しく作るファイル案</h4><code>front/jobs/app/compare_models.py</code><code>front/jobs/app/paired_metrics.py</code><code>tests/test_paired_metrics.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>両モデルの入力照合値が一致し、同じ問題での品質差と片側失敗の影響を追える。途中の版変更と有効対ゼロで承認に進まない。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T01">T01</a><a class="testid" href="#T05">T05</a><a class="testid" href="#T10">T10</a></dd><dt>切り戻し</dt><dd>比較ジョブを停止し、条件の異なる結果を隔離する。元の評価記録を残し、新しい評価 ID で両側を再測定する。</dd></dl></div></details><details class="pr c2" id="pr6">
+    <summary><b class="prid">PR-06</b><strong>本社台帳と結果の受け渡し</strong><span class="owner">基盤・領域</span><span class="period">第5〜6週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-04。PR-05 と集計形式を先に合意し、第6週に接続</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>本社に評価用 API と DB を設ける。台帳は領域 ID・セット ID・版で一意にする。内容は上書きせず、状態の変更を別履歴に残す。依頼発行時に必須一覧と期限を固定する。</li><li>領域から暗号化した通信で自領域の依頼を取得する。認証した領域と申告値を照合し、許可項目以外は拒否する。質問、採点理由、トレース URL は拒否時にも保存しない。</li><li>結果は評価 ID・領域 ID・セット ID・版・指標 ID で一意にする。同内容は再計上せず、競合は保留。通信断では領域内に保管して再送する。共通 MLflow には本社から許可した集計値だけを転記する。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>scripts/gen-env.sh</code><code>scripts/stack.sh</code><code>front/jobs/compose.yaml</code><code>backend/ledger/README.md</code><h4>新しく作るファイル案</h4><code>backend/evaluation/compose.yaml</code><code>backend/evaluation/api.py</code><code>backend/evaluation/schema.sql</code><code>front/jobs/app/eval_client.py</code><code>tests/test_exchange.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>2領域で他領域へのアクセスを拒否し、異なる同版番号のセットを区別できる。再送でも集計は一度だけで、未提出・期限切れ・停止・競合が分かる。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T04">T04</a><a class="testid" href="#T06">T06</a></dd><dt>切り戻し</dt><dd>受領を一時停止し、領域の送信待ち一覧を保持する。台帳を退避版から隔離した環境に復元して照合し、重複を除いて再送する。</dd></dl></div></details><details class="pr c3" id="pr7">
+    <summary><b class="prid">PR-07</b><strong>採否判定と承認を分離</strong><span class="owner">本社・基盤</span><span class="period">第7週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-05・06 と評価方針の確定</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>本社画面に必須一覧、提出状況、件数、取得率、有効対率、差と区間、判定理由を表示する。停止した必須領域も一覧に残す。計画や共通条件が変わった比較は無効にする。</li><li>差の向きを改善が正になるように統一し、丸める前に判定する。平均で個別の低下を相殺しない。下記の判定順に沿って結果と理由を保存する。</li><li>承認者、日時、根拠、評価 ID、計画・結果の照合値、対象実体を記録する。アプリの <code>@champion</code> は共通の採否を変更できない。承認操作と配信変更を分ける。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>backend/ledger/README.md</code><code>README.md</code><h4>新しく作るファイル案</h4><code>backend/evaluation/decision.py</code><code>backend/evaluation/approval.py</code><code>backend/evaluation/report.py</code><code>tests/test_decision.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>仕様書の例が保留となる。確定した低下が一つでもあれば不合格となり、承認待ち・承認済みのいずれでも運用者が切り替えるまで本番は変わらない。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T06">T06</a><a class="testid" href="#T07">T07</a><a class="testid" href="#T08">T08</a><a class="testid" href="#T10">T10</a><a class="testid" href="#T11">T11</a></dd><dt>切り戻し</dt><dd>新規の承認を停止し、結果と履歴を読み取り専用で保全する。旧方針と混ぜず、修正後の判定理由を再確認する。</dd></dl></div></details><details class="pr c3" id="pr8">
+    <summary><b class="prid">PR-08</b><strong>切替・復旧の総合演習</strong><span class="owner">基盤・本社</span><span class="period">第8週</span><span class="chev"></span></summary>
+    <div class="inside"><div class="depends"><b>開始条件</b>　PR-07、復旧条件・担当者・演習時間の合意</div><div class="duo">
+    <div><h4>実装手順</h4><ol><li>運用者用の事前確認を追加する。承認済みの計画・結果・実体と現在の状態を照合し、対象版の停止、承認の失効、差異があれば切替を中止する。</li><li>検証環境で旧設定と旧配信先を保持する。判定器の固定を確認し、候補へ切り替えて実体、試験応答、失敗率、遅延、領域別異常を点検する。</li><li>異常を模擬して旧経路へ戻す。復旧後の実体・応答と判定器の不変を確かめ、操作時刻、担当者、根拠、確認結果を残す。</li></ol></div>
+    <div class="files"><h4>変更するファイル</h4><code>backend/gateway/README.md</code><code>backend/monitoring/README.md</code><code>backend/ledger/README.md</code><code>README.md</code><h4>新しく作るファイル案</h4><code>backend/evaluation/release_check.py</code><code>docs/model-switch-runbook.md</code><code>tests/test_release.py</code></div></div>
+    <dl><dt>完了条件</dt><dd>受入試験11件と復旧演習の証跡がそろい、本社が本番移行の可否を判断できる。実際の本番変更は別途承認する。</dd><dt>受入試験</dt><dd class="testlinks"><a class="testid" href="#T05">T05</a><a class="testid" href="#T09">T09</a><a class="testid" href="#T11">T11</a></dd><dt>切り戻し</dt><dd>演習を中断し、保存した設定で旧経路を再作成する。復旧が確認できるまで再切替を凍結する。</dd></dl></div></details></div>
+<h3>着手時に残す記録</h3>
+<p>現在のコミットと作業中の差分を控え、台帳の更新作業を別に保つ。次のコマンドで架空データによる結果を記録し、修正前後を比較する。既存の設定値や認証情報は試験報告に含めない。</p>
+<pre><code>git status --short
+git rev-parse HEAD
+python3 docs/llmops-eval-01/check_current.py</code></pre>
+<table class="simple"><thead><tr><th>対象</th><th>現行コードでの再現結果</th><th>修正後の確認先</th></tr></thead><tbody>
+<tr><th>R1・R2</th><td>新着21件のうち1件が未処理。後から届いた文書も採点されない。</td><td>PR-02 ／ T03</td></tr>
+<tr><th>R3・R4</th><td>判定不能を0点に変換。利用者の発話にある長いタグの内容を根拠として抽出する。</td><td>PR-02・03 ／ T02・T03</td></tr>
+<tr><th>R5・R6</th><td>候補だけ1問失敗しても残る1対で回帰なしと判定。有効対が0件ならゼロ除算で終了する。</td><td>PR-02・05 ／ T10</td></tr>
+</tbody></table>
+<p class="note">再現用のスクリプトは現行の挙動を表示する。改修時には期待値を自動テストに移し、利用者の発話を根拠に採用しないケースも追加する。</p>
+</section>
+<section id="accept" class="wrap">
+<div class="title"><h2>受入試験 <small id="count">11件</small></h2>
+<label class="filter"><span>対象</span><select id="pick" aria-label="受入試験をPRで絞り込む"><option value="all">すべてのPR</option><option value="1">PR-01　実験データの保存先を分離</option><option value="2">PR-02　取得漏れと採点失敗を修正</option><option value="3">PR-03　評価セットの版を確定</option><option value="4">PR-04　配信経路の照合と公開評価</option><option value="5">PR-05　固定入力で現行・候補を比較</option><option value="6">PR-06　本社台帳と結果の受け渡し</option><option value="7">PR-07　採否判定と承認を分離</option><option value="8">PR-08　切替・復旧の総合演習</option></select></label></div>
+<p class="note">基本仕様書 LLMOPS-EVAL-01 v0.1 第9章に対応。全項目とも実装後に実施し、結果と証跡を評価IDにひも付けます。</p>
+<table class="tests"><thead><tr><th>ID</th><th>試験条件</th><th>期待する結果</th><th>対応するPR</th></tr></thead><tbody><tr id="T01" data-pr="3 5"><th scope="row">T01</th><td>Good・Bad と正解を持たない通常の質問を流す</td><td>入力がそろった問題は抽出・採点・比較できる。元の回答は正解扱いされない</td><td><a href="#pr3">PR-03</a><a href="#pr5">PR-05</a></td></tr><tr id="T02" data-pr="2 3"><th scope="row">T02</th><td>検索不要、検索記録の欠損、判定器の形式不正を混ぜる</td><td>適用外、入力欠損、採点失敗を区別する。いずれにも根拠整合性の点数を付けない</td><td><a href="#pr2">PR-02</a><a href="#pr3">PR-03</a></td></tr><tr id="T03" data-pr="2 3"><th scope="row">T03</th><td>1ページ20件で新着21件、遅着、重複、最適化用の類似問題を投入する</td><td>全ページ取得と再開で遅着を補い、二重計上と最適化用問題の混入を防げる</td><td><a href="#pr2">PR-02</a><a href="#pr3">PR-03</a></td></tr><tr id="T04" data-pr="1 6"><th scope="row">T04</th><td>別領域の取得を試し、質問・採点理由入りの結果を送る</td><td>権限外の参照と規定外の項目を拒否。例外時も共通ログ、台帳、MLflow にテスト本文が残らない</td><td><a href="#pr1">PR-01</a><a href="#pr6">PR-06</a></td></tr><tr id="T05" data-pr="4 5 8"><th scope="row">T05</th><td>本番と同じ実体・設定で開始を試す。別の比較で途中に判定器の版を変える</td><td>前者は評価を開始しない。後者は比較を無効化し、承認に進まない</td><td><a href="#pr4">PR-04</a><a href="#pr5">PR-05</a><a href="#pr8">PR-08</a></td></tr><tr id="T06" data-pr="6 7"><th scope="row">T06</th><td>必須結果の未提出、版不一致、再送・競合、同じ版番号の別セットを試す</td><td>未提出・不一致・競合は保留。同一報告は一度だけ集計し、別セットは別の結果として受領</td><td><a href="#pr6">PR-06</a><a href="#pr7">PR-07</a></td></tr><tr id="T07" data-pr="7"><th scope="row">T07</th><td>総合点が上がり、一つの必須領域だけ許容幅を超えて低下する</td><td>低下が確定した場合は不合格。改善した他領域で相殺しない</td><td><a href="#pr7">PR-07</a></td></tr><tr id="T08" data-pr="1 7"><th scope="row">T08</th><td>個別アプリの最適化で採用版を更新する</td><td>共通モデルの台帳上の採用版、判定結果、本番経路が変化しない</td><td><a href="#pr1">PR-01</a><a href="#pr7">PR-07</a></td></tr><tr id="T09" data-pr="8"><th scope="row">T09</th><td>全必須条件を満たした後に承認し、切替後の異常を模擬する</td><td>承認前は現行を維持。承認後の切替と復旧の実体・時刻・担当者を追跡できる</td><td><a href="#pr8">PR-08</a></td></tr><tr id="T10" data-pr="2 5 7"><th scope="row">T10</th><td>片側だけの生成失敗、有効対ゼロ、区間が許容境界をまたぐ場合を試す</td><td>生成失敗は必須指標で判定。有効対ゼロや境界をまたぐ必須項目は保留し、処理を継続</td><td><a href="#pr2">PR-02</a><a href="#pr5">PR-05</a><a href="#pr7">PR-07</a></td></tr><tr id="T11" data-pr="3 4 7 8"><th scope="row">T11</th><td>承認後、切替前にセットを停止するか候補の実体を変更する</td><td>切替を中止する。変更後の条件で再評価し、古い承認を流用しない</td><td><a href="#pr3">PR-03</a><a href="#pr4">PR-04</a><a href="#pr7">PR-07</a><a href="#pr8">PR-08</a></td></tr></tbody></table>
+<h3>検証する環境と合格の条件</h3>
+<ol class="list">
+<li><b>単体試験</b>　各PRで追加したテストを、依存関係をそろえた検証環境で <code>python3 -m unittest discover -s tests</code> により実行する。外部サービスの応答は固定し、失敗数と各分母が一致することを確認する。</li>
+<li><b>構成・結合試験</b>　検証用の設定で <code>scripts/stack.sh config</code> を実行し、各層の結果に NG がないことを確認する。1領域で抽出前の100件中、文書欠損20件・採点失敗4件なら取得率80%、有効採点率76%となることを確認する。数値は試験用の例とする。</li>
+<li><b>複数領域での受入試験</b>　2領域で通信断、結果の再送、別領域への参照、採点途中の版変更を試す。本社担当者が、受領件数・拒否件数・判定理由を領域の送信記録と照合する。本文を含む試験記録は領域内に残す。</li>
+</ol>
+</section>
+<section class="wrap" id="rollout">
+<h2>移行と復旧の手順</h2>
+<p class="note">まず新旧の集計を並行して比較し、運用への影響を確認してから反映範囲を広げます。</p>
+<h3>評価機能の導入</h3>
+<ol class="list">
+<li><b>旧状態を保全する。</b> 旧イメージと設定、採点状態、台帳を退避し、隔離した場所で復元を試す。既存の採点済みIDだけから欠損理由を推定せず、再取得できる期間を決める。</li>
+<li><b>1領域で書き戻しを止めて照合する。</b> 新集計は専用の保存先へ出す。二重採点を避け、既存の履歴を変更しない。件数差を説明でき、共通側に本文が残らないことを確認後、旧処理を止めて新処理だけが書き戻す。</li>
+<li><b>本社の集計を有効にする。</b> 台帳には確定したメタデータだけを登録する。旧アプリの採用履歴を共通モデルの承認に転用しない。異常時は新しい受領・書き戻しを止め、未送信分を保全する。</li>
+</ol>
+<h3>本社が確認する判定順序</h3>
+<p>比較中に実体や条件が変わった場合は評価全体を無効とし、新しい評価IDでやり直す。有効な結果について以下を上から順に判定する。</p>
+<dl class="rules">
+<dt>不合格</dt><dd>有効な必須項目で許容幅を超える低下、重大回帰、運用上限超過のいずれかが確定した。</dd>
+<dt>保留</dt><dd>必須一覧が空、未提出、版不一致、標本不足、有効対ゼロ、区間が許容境界をまたぐなど、未解決の条件がある。</dd>
+<dt>据え置き</dt><dd>全ての必須項目を維持し、運用要件を満たしたが、改善目標の未達が確定した。</dd>
+<dt>承認待ち</dt><dd>品質維持、運用要件、改善目標を全て満たした。承認者へ送り、配信経路は維持する。</dd>
+</dl>
+<h3>検証環境での切替演習</h3>
+<ol class="list">
+<li><b>事前照合</b>　承認者が評価ID・計画・結果・対象実体を確認し、運用者は旧設定と復旧先を保全する。対象版・経路・判定器の不一致や未承認があれば作業を中止する。</li>
+<li><b>切替と監視</b>　短い停止を伴う作業時間を確保する。判定器を固定し、承認済みの <code>SERVE_CHAT_*</code> のみを反映して LiteLLM を再作成する。実体、試験応答、失敗率、遅延、領域別の異常を確認する。</li>
+<li><b>復旧と記録</b>　実体の不一致、重大誤答、事前に定めた復旧基準への到達を模擬する。旧設定でゲートウェイを再作成し、旧実体・試験応答・判定器を照合する。復旧時刻・担当者・理由・確認結果を台帳に残す。</li>
+</ol>
+</section>
+<section class="wrap" id="decisions">
+<h2>決定事項と前提</h2>
+<p class="note">下表は実施前に決める項目です。閾値や実行枠は試行結果をもとに確定し、方針の版を記録します。</p>
+<table class="simple"><thead><tr><th>期限の目安</th><th>決める内容</th><th>責任者</th></tr></thead><tbody>
+<tr><th>着手前</th><td>試行領域と対象アプリ、利用できるデータ、保持・削除期限、共通推論の可否、実装担当者</td><td>領域責任者・本社</td></tr>
+<tr><th>第3週まで</th><td>公開問題の版、候補の配信先、判定器の独立確認、負荷条件、GPU枠。候補用の機器を確保できない場合は実測日程を再調整する。</td><td>本社・基盤運用者</td></tr>
+<tr><th>正式比較前</th><td>必須領域・指標、標本数、取得率・有効対率の下限、集計の最小単位、許容幅、推定方法と水準、改善目標、性能の上限</td><td>本社・領域責任者</td></tr>
+<tr><th>演習前</th><td>承認権限、運用者、監視時間と復旧基準、連絡先、復旧確認者、旧配信先を維持する期間</td><td>本社承認者・基盤運用者</td></tr>
+</tbody></table>
+<p class="closing"><b>今回の対象</b>　共通の生成モデル <code>llm-std</code> の評価、承認、切替・復旧の仕組み。埋め込み、リランカー、判定モデル自体の採用基準と Dify への自動配布は別途設計します。</p>
+</section>
+</main>
+<footer><div class="wrap"><span>llmops-stack　／　LLMOPS-EVAL-01　v0.1 準拠</span><a href="#top">ページ先頭へ</a></div></footer>
+<script>(() => {
+ const all = sel => [...document.querySelectorAll(sel)];
+ const get = id => document.getElementById(id);
+ const prs=all('.pr'), rows=all('.tests tbody tr'), links=all('nav a'), sections=all('main section');
+ const pick=get('pick'), expand=get('expand');
+ const original='<!doctype html>\n'+document.documentElement.outerHTML;
+ function filter(){
+   let n=0;
+   for(const row of rows){
+     row.hidden=pick.value!=='all' && !row.dataset.pr.split(' ').includes(pick.value);
+     if(!row.hidden) n++;
+   }
+   get('count').textContent= n===rows.length ? n+'件' : n+' / '+rows.length+'件';
+ }
+ pick.addEventListener('change',filter);
+ function update(){
+   const opened=prs.every(p=>p.open);
+   expand.textContent=opened?'すべて閉じる':'すべて開く';
+   expand.setAttribute('aria-expanded', String(opened));
+ }
+ prs.forEach(p=>p.addEventListener('toggle',update));
+ expand.addEventListener('click',()=>{
+   const expandAll=!prs.every(p=>p.open);
+   prs.forEach(p=>p.open=expandAll);
+   update();
+ });
+ const nav=document.querySelector('nav');
+ let current;
+ function highlight(){
+   let found=0;
+   sections.forEach((s,i)=>{if(s.getBoundingClientRect().top<=nav.offsetHeight+65)found=i});
+   if(window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-3)found=sections.length-1;
+   if(current===found)return;
+   links.forEach((a,i)=>i===found?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'));
+   const wrap=links[found].parentElement;
+   wrap.scrollLeft=links[found].offsetLeft-nav.firstElementChild.offsetLeft-(wrap.offsetWidth-links[found].offsetWidth)/2;
+   current=found;
+ }
+ function reveal(hash){
+   const target=get(hash.slice(1));
+   if(!target)return;
+   if(target.matches('details'))target.open=true;
+   if(target.matches('.tests tr') && target.hidden){pick.value='all';filter()}
+   requestAnimationFrame(()=>{target.scrollIntoView({block:'start'});highlight()});
+ }
+ window.addEventListener('hashchange',()=>reveal(location.hash));
+ document.addEventListener('click',e=>{
+    const a=e.target.closest('a[href^="#"]');
+    if(!a||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    if(a.hash===location.hash)reveal(a.hash);
+    if(a.closest('nav'))current=undefined;
+ });
+ window.addEventListener('scroll',highlight,{passive:true});
+ window.addEventListener('resize',()=>{current=undefined;highlight()});
+ let before;
+ window.addEventListener('beforeprint',()=>{
+   if(before)return;
+   before={opened:prs.map(p=>p.open),selected:pick.value};
+   prs.forEach(p=>p.open=true);
+   pick.value='all';filter();
+ });
+ window.addEventListener('afterprint',()=>{
+   if(!before)return;
+   prs.forEach((p,i)=>p.open=before.opened[i]);
+   pick.value=before.selected;filter();before=null;update();
+ });
+ get('print').addEventListener('click',()=>window.print());
+ get('save').addEventListener('click',()=>{
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([original],{type:'text/html;charset=utf-8'}));
+   a.download='model-evaluation-implementation-plan.html';document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+ });
+ filter();highlight();update();if(location.hash)reveal(location.hash);
+})();
+</script>
+</body></html>

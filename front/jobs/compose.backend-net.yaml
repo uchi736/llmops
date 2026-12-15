@@ -1,8 +1,8 @@
 # front/jobs の重ね合わせ: 同じ機体の backend 網(BACKEND_NET)にも全サービスを参加させる。
-#   いつ: backend(LiteLLM・MLflow・vLLM)が同じ機体にある時。GATEWAY_URL=http://litellm:4000 / MLFLOW_URI=http://mlflow:5000 のまま使える。
+#   いつ: backend(LiteLLM・vLLM)が同じ機体にある時。GATEWAY_URL=http://litellm:4000 のまま使える。
 #   使い方: docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml -f compose.backend-net.yaml up -d trigger
 #           docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml -f compose.backend-net.yaml run --rm optimize --optimizer gepa
-#   別の機体の backend を使う時はこの重ね合わせを使わず、.env の GATEWAY_URL / MLFLOW_URI / EMBED_RURI / RERANK_EP を
+#   別の機体の backend を使う時はこの重ね合わせを使わず、.env の GATEWAY_URL / EMBED_RURI / RERANK_EP を
 #   http://<backend の機体>:<公開ポート> にする(README「別の機体の backend につなぐ」)。
 services:
   trigger:
@@ -18,6 +18,9 @@ services:
     networks:
       backend: {}
   registry:
+    networks:
+      backend: {}
+  evaluate:
     networks:
       backend: {}
 

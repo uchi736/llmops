@@ -272,3 +272,7 @@ $DC --profile judge down            # コンテナを消す。重みのボリュ
 | `scripts/fetch-models.sh` | 重みの取得(導入時のみ外部通信) |
 | `scripts/smoke.sh` | 起動後の確認と固まりの確認 |
 | `scripts/_env.sh` | スクリプト共通の処理(.env の読み取り) |
+
+## 比較用の独立した候補配信
+
+候補専用の機体または確保済みの GPU 枠を使う。`VLLM_STG_MODEL`、40桁の `VLLM_STG_REVISION`、`VLLM_IMAGE_STG` とモデル固有の引数を確認し、`scripts/fetch-models.sh stg` で重みのコミットを照合する。専用機では `docker compose --profile staging up -d vllm-stg` で候補だけを起動する。既定の公開ポートは8014。標準の起動対象には含まれない。機器と負荷条件がそろわない場合は性能判定を保留する。[配信先の照合手順](../../docs/model-switch-runbook.md)を参照。

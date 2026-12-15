@@ -65,8 +65,9 @@ role_model() {
     chat)   echo "$CHAT_MODEL" ;;
     embed)  env_get VLLM_EMBED_MODEL cl-nagoya/ruri-v3-310m ;;
     rerank) env_get VLLM_RERANK_MODEL cl-nagoya/ruri-v3-reranker-310m ;;
+    stg)    env_get VLLM_STG_MODEL '' ;;
     judge)  env_get VLLM_JUDGE_MODEL "$CHAT_MODEL" ;;
-    *) die "知らない種類: $1(chat / embed / rerank / judge)" ;;
+    *) die "知らない種類: $1(chat / embed / rerank / judge / stg)" ;;
   esac
 }
 role_rev() {
@@ -74,6 +75,7 @@ role_rev() {
     chat)   echo "$CHAT_REV" ;;
     embed)  env_get VLLM_EMBED_REVISION main ;;
     rerank) env_get VLLM_RERANK_REVISION main ;;
+    stg)    env_get VLLM_STG_REVISION '' ;;
     judge)  env_get VLLM_JUDGE_REVISION "$CHAT_REV" ;;
   esac
 }
@@ -112,6 +114,9 @@ done
 info "導入時のみ外部通信: Hugging Face(または HF_ENDPOINT)から取得する。イメージ $IMAGE"
 for r in "${ROLES[@]}"; do
   m="$(role_model "$r")"; rv="$(role_rev "$r")"
+  if [ "$r" = stg ]; then
+    [[ -n "$m" && "$rv" =~ ^[a-f0-9]{40}$ ]] || die "候補のモデルと固定コミットを指定する"
+  fi
   info "$r: $m(revision $rv)を取得する"
   docker run --rm --memory="$MEM" --memory-swap="$MEM" \
     -e HF_HUB_DISABLE_XET=1 -e HF_HUB_ENABLE_HF_TRANSFER=0 -e HF_HUB_DISABLE_TELEMETRY=1 \

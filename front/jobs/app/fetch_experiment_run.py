@@ -28,17 +28,20 @@ def _retrieved(lf, message_id):
         tr = lf.api.trace.get(message_id)
     except Exception:
         return ""
-    text = json.dumps(tr.input, ensure_ascii=False) if not isinstance(tr.input, str) else tr.input
-    try:
-        text = json.loads(json.dumps(tr.input)) if not isinstance(tr.input, str) else tr.input
-        if isinstance(text, dict):
-            msgs = text.get("message") or text.get("messages") or []
-            text = "\n".join(m.get("text") or m.get("content") or "" for m in msgs if isinstance(m, dict))
-    except Exception:
-        pass
-    # 指示文の冒頭にも空の <context></context> があるため、最も長い一致を文脈とみなす
-    found = re.findall(r"<context>(.*?)</context>", text or "", re.S)
-    return max(found, key=len).strip() if found else ""
+    # 利用者が書いたタグは根拠に含めない。ここは旧実験の調査用。
+    inp = tr.input
+    messages = (inp.get("message") or inp.get("messages")) if isinstance(inp, dict) else inp
+    if not isinstance(messages, list):
+        return ""
+    contexts = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "system":
+            continue
+        text = msg.get("text") or msg.get("content")
+        if isinstance(text, str):
+            contexts.extend(v.strip() for v in re.findall(r"<context>(.*?)</context>", text, re.S)
+                            if v.strip())
+    return contexts[0] if len(contexts) == 1 else ""
 
 
 def main():
@@ -58,7 +61,7 @@ def main():
         if page >= getattr(res.meta, "total_pages", 1):
             break
         page += 1
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     n_ok = 0
     with open(args.out, "w", encoding="utf-8") as f:
         for ri in rows:
@@ -77,7 +80,7 @@ def main():
                 scores[getattr(sc, "name", "?")] = getattr(sc, "value", None)
             n_ok += answer is not None
             f.write(json.dumps({
-                "qid": meta.get("qid"), "type": meta.get("type"), "source": meta.get("source"),
+                "qid": meta.get("qid") if meta.get("qid") is not None else ri.dataset_item_id, "type": meta.get("type"), "source": meta.get("source"),
                 "question": it.input if it else None, "reference": it.expected_output if it else None,
                 "evidence": meta.get("evidence"), "gold_chunks": meta.get("gold_chunks"),
                 "answer": answer, "scores": scores,

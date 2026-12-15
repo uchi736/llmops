@@ -9,6 +9,7 @@
   - fetch_experiment_run.py の出力({qid, scores.Correctness}) 例: /out/runs/<run 名>.jsonl
 実行: python3 regression_check.py <基準> <候補> [--out 結果.json]
 """
+
 import argparse
 import json
 import math
@@ -16,17 +17,27 @@ import math
 
 def load(path):
     out = {}
-    for l in open(path, encoding="utf-8"):
-        if not l.strip():
-            continue
-        d = json.loads(l)
-        if "label" in d:
-            out[d["qid"]] = float(d["label"])
-        else:
-            a = str(d.get("answer") or "")
-            s = (d.get("scores") or {}).get("Correctness")
-            if a and not a.startswith("Error:") and s is not None:
-                out[d["qid"]] = float(s)
+    with open(path, encoding="utf-8") as source:
+        for line in source:
+            if not line.strip():
+                continue
+            d = json.loads(line)
+            key = d.get("qid")
+            if key is None or key == "" or key in out:
+                raise ValueError("missing or duplicate qid")
+            answer = str(d.get("answer") or "").strip()
+            if "label" in d:
+                score = d["label"]
+            elif not answer or answer.startswith("Error:"):
+                out[key] = "generation_failed"
+                continue
+            else:
+                score = (d.get("scores") or {}).get("Correctness")
+            try:
+                value = float(score)
+                out[key] = value if 0 <= value <= 1 else "judge_failed"
+            except (TypeError, ValueError, OverflowError):
+                out[key] = "judge_failed"
     return out
 
 
@@ -36,22 +47,43 @@ def mcnemar_exact(b, c):
     if n == 0:
         return 1.0
     k = min(b, c)
-    p = sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n
+    p = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
     return min(1.0, 2 * p)
 
 
 def judge(base, cand):
-    qs = sorted(set(base) & set(cand))
-    b = sum(base[q] >= 0.5 and cand[q] < 0.5 for q in qs)    # 正→誤
-    c = sum(base[q] < 0.5 and cand[q] >= 0.5 for q in qs)    # 誤→正
+    all_ids = set(base) | set(cand)
+
+    def valid(v):
+        return isinstance(v, (float, int)) and math.isfinite(v)
+
+    def failures(data):
+        return {
+            "missing": len(all_ids - set(data)),
+            "generation_failed": sum(v == "generation_failed" for v in data.values()),
+            "judge_failed": sum(v == "judge_failed" for v in data.values()),
+        }
+
+    qs = sorted((q for q in all_ids if valid(base.get(q)) and valid(cand.get(q))), key=str)
+    b = sum(base[q] >= 0.5 and cand[q] < 0.5 for q in qs)  # 正→誤
+    c = sum(base[q] < 0.5 and cand[q] >= 0.5 for q in qs)  # 誤→正
     n = len(qs)
     threshold = 2 if n < 100 else 0.03 * n
     net = b - c
     return {
-        "n": n, "right_to_wrong": b, "wrong_to_right": c, "net_regression": net,
-        "threshold": round(threshold, 2), "regression": net >= threshold,
-        "mcnemar_p": round(mcnemar_exact(b, c), 4),
-        "mean_base": round(sum(base[q] for q in qs) / n, 4), "mean_cand": round(sum(cand[q] for q in qs) / n, 4),
+        "n": n,
+        "total": len(all_ids),
+        "base_failures": failures(base),
+        "cand_failures": failures(cand),
+        "status": "complete" if n and n == len(all_ids) else "hold",
+        "right_to_wrong": b,
+        "wrong_to_right": c,
+        "net_regression": net,
+        "threshold": round(threshold, 2),
+        "regression": (net >= threshold) if n and n == len(all_ids) else None,
+        "mcnemar_p": round(mcnemar_exact(b, c), 4) if n else None,
+        "mean_base": round(sum(base[q] for q in qs) / n, 4) if n else None,
+        "mean_cand": round(sum(cand[q] for q in qs) / n, 4) if n else None,
         "right_to_wrong_qids": [q for q in qs if base[q] >= 0.5 and cand[q] < 0.5],
         "wrong_to_right_qids": [q for q in qs if base[q] < 0.5 and cand[q] >= 0.5],
     }

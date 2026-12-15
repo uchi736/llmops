@@ -17,8 +17,7 @@ LiteLLM の DB は、この層専用の postgres(`litellm-db`)に置く。Langfu
 | 初めて導入する時 | .env を作る → 起動 → 確認 → キーを発行 | 5.1〜5.4 |
 | フロントを 1 つ増やす時 | キーを発行(フロント名を変えて実行) | 5.4 |
 | フロントをつなぐ時 | 同じ機体/別の機体の接続方法を選ぶ | 5.5 |
-| 上流のモデル・URL を替える時(champion の切替を含む) | .env の `SERVE_*` を変えて作り直す | 5.6 |
-| 記録の方針を「中央の Langfuse に送る方式」に替える時 | `LITELLM_CONFIG` を切り替える | 5.7 |
+| 上流のモデル・URL を替える時 | .env の `SERVE_*` を変えて作り直す | 5.6 |
 | 停止・再開する時 | stop / up | 5.8 |
 | バックアップを取る時 | DB を pg_dump | 5.9 |
 | キーが漏れた・期限が近い・値を失くした時 | キーの作り直し | 5.10 |
@@ -59,11 +58,9 @@ LiteLLM の DB は、この層専用の postgres(`litellm-db`)に置く。Langfu
 | ファイル | 中身 |
 |---|---|
 | `compose.yaml` | 3 サービスの定義 |
-| `compose.trace-net.yaml` | 中央の Langfuse に送る方式で、その Langfuse が同じ機体のフロント網にある時だけ重ねる |
 | `.env.example` | 環境変数のひな形(秘密は `CHANGE_ME`) |
 | `config/models.yaml` | 論理名 → 上流の対応表(正本。下の 2 つが include で読む) |
 | `config/litellm.yaml` | 本文をフロントに残す方式(既定)の設定。Langfuse へ送らない |
-| `config/litellm.trace.yaml` | 中央の Langfuse に送る方式の設定。`langfuse_otel` で中央の Langfuse へ送る |
 | `config/custom_callbacks.py` | 論理名を trace_name に記名するフック |
 | `scripts/bootstrap-keys.sh` | フロント 1 つ分のチームと仮想キーを作る(冪等) |
 
@@ -93,7 +90,6 @@ LiteLLM の DB は、この層専用の postgres(`litellm-db`)に置く。Langfu
 | `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` / `LITELLM_LOCAL_BLOG_POSTS=True` / `LITELLM_LOCAL_POLICY_TEMPLATES=True` | 同梱の表・管理画面のお知らせ・ガードレールのひな形の取得 |
 | `CHECKPOINT_DISABLE=1` / `PRISMA_HIDE_UPDATE_MESSAGE=1` | DB 移行ツール(Prisma)の起動時の利用統計送信と更新確認 |
 | `OPENAI_BASE_URL=http://127.0.0.1:9/v1` | 安全網。`api_base` が空の経路が既定の社外 URL(OpenAI)へ出ないよう、到達不能な宛先にしておく |
-| `LANGFUSE_HOST` に社内の既定値 | 中央の Langfuse に送る方式で宛先が空の時に社外の Langfuse Cloud を向くのを防ぐ |
 
 LiteLLM 1.92.0 の `--telemetry` は値を受け取るだけで送信処理が無い(ソースで確認済み)ため、指定していない。
 
@@ -212,7 +208,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H @<(gw_key GATEWAY_API_KEY_DIFY) -H 
 - (b) では管理画面(`/ui`)と管理 API も同じポートで LAN に出る。管理画面を LAN に出したくない時は `LITELLM_DISABLE_ADMIN_UI=True`(管理 API はマスターキーで引き続き使える)。到達元はファイアウォールで限る。
 - Dify の「OpenAI 互換」プロバイダに登録する時の基底 URL は `<GATEWAY_URL>/v1`、資格情報は `GATEWAY_API_KEY_DIFY`。
 
-### 5.6 上流の切替(champion の切替を含む)
+### 5.6 上流の切替
 
 - **いつ**: 上流のモデル・URL を替える時、候補モデルを `llm-std-stg` で試す時、試験で同じ機体の別の vLLM を使う時。
 - **守るもの**: 利用側(フロント)は変更しない。切替中は数秒〜数十秒、ゲートウェイが応答しない。
@@ -220,7 +216,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H @<(gw_key GATEWAY_API_KEY_DIFY) -H 
 
 ```bash
 # 例: 候補モデルを llm-std-stg で試す
-#   SERVE_STG_URL=http://vllm-judge:8000/v1
+#   SERVE_STG_URL=http://vllm-stg:8000/v1
 #   SERVE_STG_MODEL=<候補の served model name>
 # 例: 試験で同じ機体の別の vLLM を上流にする
 #   SERVE_CHAT_URL=http://host.docker.internal:8000/v1
@@ -228,31 +224,11 @@ $GW up -d litellm           # 変わった環境変数で作り直す
 $GW exec litellm sh -c 'env | grep ^ROUTE_ | grep -v KEY'   # 反映の確認(鍵は表示しない)
 ```
 
-台帳(backend/ledger)の `registry.py sync-litellm`(champion から config の AUTO-SYNC ブロックを書き換える機能)は、この層では使わない。config は環境変数を読む形にしてあるため、書き換えると環境変数での差し替えが効かなくなる。champion の切替は上の手順で `SERVE_CHAT_*` を変える。
+`llm-std` を切り替える際は、[本社の承認と切替準備](../../docs/model-switch-runbook.md) を先に行う。`sys-judge` を別途固定し、復旧が完了するまで旧配信先を保持する。アプリの昇格は配信経路に影響しない。
 
-### 5.7 記録の方針の切替
+### 5.7 記録の範囲
 
-| | 本文をフロントに残す方式(既定) | 中央の Langfuse に送る方式 |
-|---|---|---|
-| 設定 | `LITELLM_CONFIG=litellm.yaml` | `LITELLM_CONFIG=litellm.trace.yaml` |
-| 本文(入力・出力) | この層には残さない(フロントの Langfuse) | 中央の Langfuse に全通信を送る |
-| この層の DB | トークン数・所要時間・キー・チーム・タグ | 同左(本文は入れない) |
-| 必要な変数 | なし | `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` |
-
-中央の Langfuse に送る方式への切替:
-
-```bash
-# .env を編集: LITELLM_CONFIG=litellm.trace.yaml、LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY(Langfuse の画面で発行)
-# 中央の Langfuse が同じ機体のフロント網にある時(LANGFUSE_HOST=http://langfuse-web:3000 のまま):
-$GW -f backend/gateway/compose.trace-net.yaml up -d litellm
-# 別の機体にある時(LANGFUSE_HOST=http://<機体>:<ポート> に変更):
-$GW up -d litellm
-```
-
-`scripts/stack.sh` で起動する時は、中央の Langfuse が同じ機体のフロント網にあるなら `.env` に `GATEWAY_TRACE_NET=1` を書き、`scripts/stack.sh up gateway` で作り直す(重ね合わせを `scripts/stack.sh` が付ける)。
-
-- `success_callback` と `failure_callback` の両方に `langfuse_otel` を入れてある(上限超過などで止めた要求も残す)。
-- 中央の Langfuse の別名 `langfuse-web` が複数のフロント網・backend 網に重なって存在すると、名前の解決先が一意にならない。その場合は `LANGFUSE_HOST` を一意な宛先(機体名とポート)にする。
+Compose は `config/litellm.yaml` に固定した。旧設定の `LITELLM_CONFIG`、`GATEWAY_TRACE_NET` と中央用の Langfuse 鍵は読み込まない。`store_prompts_in_spend_logs` は false とする。変更前のコンテナには再作成時に反映される。実データを使う前に、架空文字列の正常応答とエラー応答を使って共通側のログ、DB、監視記録を点検する。
 
 ### 5.8 停止・再開
 
@@ -326,7 +302,7 @@ DB に登録したガードレールの mode 変更は、PUT/PATCH が成功し�
 ### 6.6 その他(ソースで確かめた挙動)
 
 - **`os.environ/` が効く範囲**: `litellm_params` 直下の文字列(`model`・`api_base`・`api_key` など)と、`cache_params` のような辞書の中の文字列。リストの中の要素(`tags: ["os.environ/X"]` など)には効かない。tags を環境ごとに変える時は `models.yaml` を書き換える。
-- **変数が空だと社外を向く**: `api_base` が空の `openai/` 経路は OpenAI の既定 URL を、中央の Langfuse に送る方式で `LANGFUSE_HOST` が空なら Langfuse Cloud を向く。`os.environ/` で参照した変数が無い時も空と同じになる。compose はどちらにも社内の既定値を入れ(`.env` で `SERVE_*_URL` を空にすると backend 網の別名に戻る。`SERVE_STG_*`・`SERVE_JUDGE_*` は空なら `llm-std` と同じ実体)、さらに `OPENAI_BASE_URL` を到達不能な宛先にしてある。
+- **変数が空だと社外を向く**: `api_base` が空の `openai/` 経路は OpenAI の既定 URL を向く。`os.environ/` で参照した変数が無い時も空と同じになる。compose はどちらにも社内の既定値を入れ(`.env` で `SERVE_*_URL` を空にすると backend 網の別名に戻る。`SERVE_STG_*`・`SERVE_JUDGE_*` は空なら `llm-std` と同じ実体)、さらに `OPENAI_BASE_URL` を到達不能な宛先にしてある。
 - **リランク**: `openai/` 接頭辞はリランクを扱えないため、`sys-rerank` だけ `hosted_vllm/` にしている。上流は `<api_base>/rerank`(`.../v1` なら `/v1/rerank`)。
 - **マスターキーは `sk-` で始める**: LiteLLM の文書上の制約である。仮想キーの照合は `sk-` で始まる値だけを対象にしており、マスターキーも同じ形式にそろえる。`bootstrap-keys.sh` は形式が違うと警告を出す。
 - **DB のパスワードは英数字のみ**: `DATABASE_URL` に埋め込むため、記号を含むと接続に失敗する。
@@ -348,5 +324,4 @@ DB に登録したガードレールの mode 変更は、PUT/PATCH が成功し�
 | `bootstrap-keys.sh` が「LiteLLM に既にあるが、出力ファイルの値が無い」 | 出力ファイルを失くした・別の場所に出した | 正しい出力ファイルを第 2 引数で指定する。失くしたなら `RECREATE=1`(5.10) |
 | `bootstrap-keys.sh` が「litellm が起動していない」 | 起動前 / 別の `.env` で起動した | 5.2 で起動。別の `.env` なら `ENV_FILE=` で同じものを指定する |
 | フロントから 401(キーは正しいはず) | キーの期限切れ(既定 90 日)/ 遮断中 | `bootstrap-keys.sh` を再実行すると状態(期限・遮断)を表示する。期限切れなら 5.10 |
-| 中央の Langfuse に送る方式で Langfuse に何も届かない | 鍵が空(送信先が決まらず標準出力に出るだけ)/ `LANGFUSE_HOST` に届かない | `.env` の `LANGFUSE_*` と網(5.7)を確かめる |
 | 社内プロキシの環境で上流に届かない | Docker のクライアント設定がコンテナに `HTTP_PROXY` を入れている | `NO_PROXY` に `vllm-chat,vllm-embed,vllm-rerank,vllm-judge,litellm-db,litellm-redis,langfuse-web,localhost,127.0.0.1` を入れる |

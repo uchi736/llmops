@@ -32,6 +32,7 @@ Optuna 設計: 多目的 / チャンク構成ごとの index(埋め込み)キャ
       --study rag-stage1-chunk-q300-tok --methods general,structure,semantic,parent_child,none --trials 100
 """
 import argparse
+import tracking
 import hashlib
 import json
 import math
@@ -53,10 +54,9 @@ EMB_EP = {
 # リランカーは cl-nagoya/ruri-v3-reranker-310m(vLLM の /v1/rerank)
 RERANK_EP = os.getenv("RERANK_EP", "http://vllm-reranker:8000/v1/rerank")
 RERANK_MODEL = os.getenv("RERANK_MODEL", "cl-nagoya/ruri-v3-reranker-310m")
-MLFLOW_URI = os.getenv("MLFLOW_URI", "http://mlflow-server:5000")
 CORPUS = os.getenv("CORPUS", "/data/corpus.jsonl")
 QA = os.getenv("DATA", "/data/qa_rag.jsonl")
-OUT_DIR = os.getenv("OUT_DIR", "/out")
+OUT_DIR = str(tracking.workspace())
 CACHE = os.path.join(OUT_DIR, "cache")
 # 埋め込み・リランカーへの入力は字数で切らない。日本語は 1 トークン≒1.9 字なので、字数で切ると
 # (例 900 字 ≒ 470 トークン)チャンクの後半が落ちる。
@@ -516,6 +516,12 @@ def main():
     ap.add_argument("--mlflow-experiment", default="llmops-bench-p2-rag")
     ap.add_argument("--no-mlflow", action="store_true")
     args = ap.parse_args()
+    os.makedirs(OUT_DIR, mode=0o700, exist_ok=True)
+    if not args.storage.startswith("sqlite:///") or not os.path.realpath(
+            args.storage[10:]).startswith(OUT_DIR + os.sep):
+        ap.error("storage must be an SQLite file in the app directory")
+    if "/" in args.study:
+        ap.error("invalid study name")
 
     methods = [m.strip() for m in args.methods.split(",") if m.strip()]
     bad = [m for m in methods if m not in ALL_METHODS]
@@ -549,8 +555,7 @@ def main():
     if not args.no_mlflow:
         import mlflow as _mlflow
         mlflow = _mlflow
-        mlflow.set_tracking_uri(MLFLOW_URI)
-        mlflow.set_experiment(args.mlflow_experiment)
+        tracking.configure(mlflow, args.mlflow_experiment)
 
     def eval_config(cfg, idxs):
         """検索configを指定クエリ集合で評価(objectiveとholdout再採点で共通)。"""
@@ -659,7 +664,7 @@ def main():
     print("\n===== 手法ごとの最良(tune) =====")
     for s, b in sorted(best_by.items(), key=lambda kv: -kv[1]["recall"]):
         print(f"{s:13s} trial#{b['trial']:3d} recall={b['recall']:.3f}/{b['ctx_chars']:.0f}字  {b['params']}")
-    out = os.path.join(OUT_DIR, f"p2_pareto_{args.study}.json")
+    out = tracking.new_artifact(f"p2_pareto_{args.study}.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"study": args.study, "qa": args.qa, "tau": args.tau, "unit": args.unit, "methods": methods,
                    "n_tune": len(TUNE_IDX), "n_hold": len(HOLD_IDX),

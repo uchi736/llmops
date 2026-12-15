@@ -12,15 +12,15 @@ alias(@champion / @challenger)で昇格を管理する。
   python registry.py seed-p0                                     # P0結果からv1/v2を登録しゲートを1回回す
 """
 import argparse
+import tracking
 import json
 import os
 import tempfile
 
 import mlflow
 from mlflow import MlflowClient
-from mlflow.exceptions import RestException
+from mlflow.exceptions import MlflowException
 
-MLFLOW_URI = os.getenv("MLFLOW_URI", "http://mlflow-server:5000")
 # 台帳(登録モデル)と実験の名前。既存の台帳を引き継ぐ時は、引き継ぎ元の名前を環境変数で渡す
 MODEL_NAME = os.getenv("REGISTRY_MODEL", "qa")
 EXPERIMENT = os.getenv("MLFLOW_EXPERIMENT", "llmops-p0-qa")
@@ -28,7 +28,7 @@ REGISTRY_EXP = "llmops-bench-registry"
 
 
 def get_client():
-    mlflow.set_tracking_uri(MLFLOW_URI)
+    tracking.configure(mlflow)
     return MlflowClient()
 
 
@@ -36,20 +36,24 @@ def ensure_model(c, name):
     try:
         c.create_registered_model(
             name, description="LLMOpsベンチ: (model×prompt×retrieval)バンドル。aliasで昇格管理")
-    except RestException:
-        pass  # 既存
+    except MlflowException as exc:
+        if exc.error_code != "RESOURCE_ALREADY_EXISTS":
+            raise
 
 
 def get_alias(c, name, alias):
     try:
-        return c.get_model_version_by_alias(name, alias)
-    except RestException:
+        version = (c.get_registered_model(name).aliases or {}).get(alias)
+        return c.get_model_version(name, version) if version else None
+    except MlflowException as exc:
+        if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+            raise
         return None
 
 
 def register(c, name, bundle, prompt_path=None, set_as=None):
     """bundle情報をartifactに焼いてModel Versionを作成。set_as='challenger'等でalias付与。"""
-    mlflow.set_experiment(REGISTRY_EXP)
+    tracking.configure(mlflow, REGISTRY_EXP)
     # flywheel等のrun内から呼ばれても壊れないようnested許容
     with mlflow.start_run(run_name=f"register-{name}", nested=mlflow.active_run() is not None) as r:
         with tempfile.TemporaryDirectory() as td:
@@ -104,7 +108,7 @@ def promote(c, name, min_delta=0.0):
 def status(c, name):
     try:
         rm = c.get_registered_model(name)
-    except RestException:
+    except MlflowException as exc:
         print(f"(registered model '{name}' なし)")
         return
     aliases = {v: k for k, v in (rm.aliases or {}).items()}  # version -> alias
@@ -119,7 +123,7 @@ def status(c, name):
 
 def seed_p0(c):
     """P0(MLFLOW_EXPERIMENT の実験)の結果から v1(baseline)/v2(optimized) を登録し、ゲートを1回通す。"""
-    mlflow.set_tracking_uri(MLFLOW_URI)
+    tracking.configure(mlflow)
     exp = mlflow.get_experiment_by_name(EXPERIMENT)
     assert exp, "P0 experiment が見つからない"
     runs = mlflow.search_runs([exp.experiment_id], order_by=["start_time DESC"])
@@ -142,79 +146,10 @@ def seed_p0(c):
     status(c, name)
 
 
-# gen_model名 → ゲートウェイから見た物理backend(sync-litellm だけが使う。パッケージでは使わない)
-# 環境変数 REGISTRY_BACKENDS(JSON の対応表)があればそれを使う。下の既定値はコンテナ名の例。例: {"google/gemma-4-26B-A4B-it": "http://vllm-chat:8000/v1"}
-BACKENDS = json.loads(os.getenv("REGISTRY_BACKENDS", "") or "null") or {
-    "google/gemma-4-31B-it": "http://gemma4-31b:8000/v1",
-    "google/gemma-4-26B-A4B-it": "http://gemma4:8000/v1",
-}
-# 書き換え先のゲートウェイ設定(コンテナ内のパス)。環境変数 GATEWAY_CONFIG_PATH で変えられる(パッケージでは sync-litellm を使わない)
-GATEWAY_CONFIG = os.getenv("GATEWAY_CONFIG_PATH", "/gateway/config.yaml")
-
-
-# MLflow登録モデル → ゲートウェイ論理名(論理名=カタログの提供枠、llm-std等)。
-# ゲートウェイはモデル版のみ管理し、ユースケース分類はDify側Langfuseプロジェクトが担当。
-# 点検用(check)の champion も現状は llm-std を共用するためルート無し(特化型の導入時に llm-spc-<分野> を追加)。
-# deprecated_alias は旧名の併存ルート(削除予定日はconfigコメント参照)。
-ROUTES = {
-    MODEL_NAME: {"route": "llm-std", "tags": '["prod"]',
-                 "deprecated_alias": None},
-}
-
-
-def sync_litellm(c, name=MODEL_NAME, cfg_path=GATEWAY_CONFIG):
-    """championのgen_modelをユースケース論理名(ROUTES)として LiteLLM config に書き込む。
-    論理名にはLangfuse記名(trace_name/tags)を焼き込む。実行後にゲートウェイ(LiteLLM)のコンテナを再起動して反映する
-    (末尾の案内文のコンテナ名は例。実際の手順は backend/ledger/README.md)。"""
-    champ = get_alias(c, name, "champion")
-    assert champ, "champion 不在"
-    gen = champ.tags.get("gen_model")
-    base = BACKENDS.get(gen)
-    assert base, f"BACKENDS に {gen} のroutingが未定義"
-    r = ROUTES.get(name)
-    assert r, f"ROUTES に {name} の論理名が未定義"
-    # 送り先が今生きていて、そのモデルを配信しているかを書き込む前に確かめる。
-    # 配信を止めたモデルの版を champion にして sync すると、本番の枠が止まった送り先を指して止まるため。
-    import urllib.request
-    try:
-        with urllib.request.urlopen(f"{base}/models", timeout=5) as resp:
-            served = [m.get("id") for m in json.load(resp).get("data", [])]
-    except Exception as e:
-        raise SystemExit(f"[sync-litellm] 中止: 送り先 {base} に届かない({type(e).__name__})。"
-                         f"champion v{champ.version} の実体 {gen} は起動していない。configは書き換えていない")
-    if gen not in served:
-        raise SystemExit(f"[sync-litellm] 中止: {base} は {gen} を配信していない(配信中: {served})。configは書き換えていない")
-
-    # trace_nameは custom_callbacks.py が論理名を自動注入。tagsのみconfig焼き込み(routerが公式マージ)。
-    def entry(model_name, tags, comment=""):
-        return (f"  - model_name: {model_name}{comment}\n"
-                f"    litellm_params:\n"
-                f"      model: openai/{gen}\n"
-                f"      api_base: {base}\n"
-                f"      api_key: EMPTY\n"
-                f"      tags: {tags}\n")
-
-    block = f"  # champion: {name} v{champ.version} (judge_rate={champ.tags.get('judge_rate')})\n"
-    block += entry(r["route"], r["tags"])
-    if r["deprecated_alias"]:
-        block += entry(r["deprecated_alias"],
-                       r["tags"][:-1] + ', "via-deprecated-name"]',
-                       "   # deprecated alias(旧名。削除予定日は設定ファイルの注釈を見る)")
-    s = open(cfg_path).read()
-    b0, b1 = "  # ==== AUTO-SYNC BEGIN (registry.py sync-litellm が管理) ====\n", "  # ==== AUTO-SYNC END ===="
-    i, j = s.index(b0) + len(b0), s.index(b1)
-    with open(cfg_path, "w") as f:
-        f.write(s[:i] + block + s[j:])
-    print(f"[sync-litellm] {r['route']} -> v{champ.version} ({gen} @ {base})")
-    print("反映: docker restart llmops-litellm")
-
-
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("seed-p0")
-    p = sub.add_parser("sync-litellm"); p.add_argument("--name", default=MODEL_NAME)
-    p.add_argument("--config", default=GATEWAY_CONFIG)
     p = sub.add_parser("status"); p.add_argument("--name", default=MODEL_NAME)
     p = sub.add_parser("promote"); p.add_argument("--name", default=MODEL_NAME)
     p.add_argument("--min-delta", type=float, default=0.0)
@@ -233,8 +168,6 @@ def main():
     c = get_client()
     if args.cmd == "seed-p0":
         seed_p0(c)
-    elif args.cmd == "sync-litellm":
-        sync_litellm(c, args.name, args.config)
     elif args.cmd == "status":
         status(c, args.name)
     elif args.cmd == "promote":

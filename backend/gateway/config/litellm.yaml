@@ -1,7 +1,6 @@
 # LiteLLM ゲートウェイ設定 — 本文をフロントに残す方式(既定)
 #   本文(入力・出力)はフロントの Langfuse に残し、共通の層には残さない。
 #   共通の層に残るのは LiteLLM 自身の DB の利用記録(トークン数・所要時間・キー・チーム・タグ=部署の属性)だけ。
-#   中央の Langfuse に送る方式に切り替える時は .env の LITELLM_CONFIG=litellm.trace.yaml(README「記録の方針の切替」)。
 #
 # 論理名の一覧は models.yaml(このファイルと trace 版の共通の正本)。
 include:

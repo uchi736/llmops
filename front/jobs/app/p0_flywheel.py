@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """フライホイールを1周回す(文脈に基づく QA のプロンプト最適化)。
 
-生成 = GEN_BASE / GEN_MODEL、判定(judge)= JUDGE_URL / JUDGE_MODEL、記録 = MLflow(MLFLOW_URI)。
+生成 = GEN_BASE / GEN_MODEL、判定(judge)= JUDGE_URL / JUDGE_MODEL、記録 = 領域内の MLflow。
 パッケージでは compose がゲートウェイ(LiteLLM)の論理名を渡す。
 
 流れ: 評価セットに焼き込んだ retrieved[](RETRIEVAL を指定した時は検索した文脈)を context に使い、
   (question, context) -> answer を DSPy で最適化する。最適化の前後の judge 正答率を MLflow に記録する。
 """
 import argparse
+import tracking
 import json
 import os
 import random
@@ -31,7 +32,6 @@ JUDGE_BASE  = JUDGE_URL.rsplit("/chat/completions", 1)[0]   # 例: http://gemma4
 # GEPAの書き換え用モデル(reflection LM。指示文の書き換え案を作る)は、評価対象のモデルでなく judge 側の強いモデルを既定にする
 REFL_BASE   = os.getenv("REFLECTION_BASE", JUDGE_BASE)
 REFL_MODEL  = os.getenv("REFLECTION_MODEL", JUDGE_MODEL)
-MLFLOW_URI  = os.getenv("MLFLOW_URI", "http://mlflow-server:5000")
 DATA        = os.getenv("DATA",       "/data/qa_rag.jsonl")   # 単一ファイルの評価セット(分割済みセットが無い時だけ使い、内部で分割する)
 # 評価セット = tune/dev/golden の 3 分割。既定値はコード側に置く(compose の共通の環境変数に置くと
 # 同じ変数名を読む p3_check.py(法令チェック)まで QA のセットを読んで壊れるため)
@@ -212,12 +212,7 @@ def main():
 
     # ---- MLflow ----
     import mlflow
-    mlflow.set_tracking_uri(MLFLOW_URI)
-    mlflow.set_experiment(os.getenv("MLFLOW_EXPERIMENT", "llmops-p0-qa"))
-    try:
-        mlflow.dspy.autolog()
-    except Exception as e:
-        print(f"[mlflow] autolog 不可(続行): {e}")
+    tracking.configure(mlflow, os.getenv("MLFLOW_EXPERIMENT", "llmops-p0-qa"))
 
     with mlflow.start_run(run_name=f"p0-{args.optimizer}"):
         mlflow.log_params({"gen_model": GEN_MODEL, "judge_model": JUDGE_MODEL,
@@ -264,9 +259,10 @@ def main():
         retr_str = RETRIEVAL if RETRIEVAL else "baked-top3"
         if (champ_mv and champ_mv.tags.get("gen_model") == GEN_MODEL
                 and champ_mv.tags.get("retrieval", "baked-top3") == retr_str):
-            pf = os.path.basename(champ_mv.tags.get("prompt", "compiled_program.json"))
+            pf = champ_mv.tags.get("prompt", "")
             champ_path = os.path.join(OUT_DIR, pf)
-            if os.path.exists(champ_path):
+            if (os.path.isfile(champ_path) and os.path.commonpath([os.path.realpath(champ_path),
+                    str(tracking.workspace())]) == str(tracking.workspace())):
                 print(f"\n=== champion 再採点(現judge基準, {pf})===")
                 champ_prog = dspy.Predict(ContextQA)
                 champ_prog.load(champ_path)
@@ -304,7 +300,7 @@ def main():
         print(f"[optimized] judge_rate = {opt}")
 
         # 最適化済みプログラム(プロンプト+demo)を artifact 保存(optimizer別ファイル)
-        out_json = os.path.join(OUT_DIR, f"compiled_{args.optimizer}.json")
+        out_json = tracking.new_artifact(f"compiled_{args.optimizer}.json")
         compiled.save(out_json)
         mlflow.log_artifact(out_json)
 
@@ -323,7 +319,7 @@ def main():
                 print(f"[registry] champion v{champ_mv.version} を現judgeで再採点更新: {champ_rescore:.2f}")
             bundle = dict(task="qa-context", gen_model=GEN_MODEL, judge_model=JUDGE_MODEL,
                           judge_rate=round(opt, 2), dataset=dataset_tag,   # 実際に測ったセット名
-                          prompt=f"compiled_{args.optimizer}.json",
+                          prompt=os.path.relpath(out_json, OUT_DIR),
                           retrieval=retr_str,   # champion=(モデル×プロンプト×検索config)の3点目
                           note=f"{args.optimizer} 自動登録(flywheel)")
             reg.register(c, reg.MODEL_NAME, bundle, prompt_path=out_json, set_as="challenger")

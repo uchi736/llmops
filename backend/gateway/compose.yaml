@@ -22,10 +22,8 @@ services:
     # 上流のタグ名はイメージのラベル・中身から特定できなかったため digest のみで書く(README「イメージの固定」)。
     image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm@sha256:8d6d3f8b0d19dd723b49f2bcc085cde97831a0dd78cde04972809461a7ea31e7}
     restart: unless-stopped
-    # 記録の方針は LITELLM_CONFIG で切り替える。
-    #   litellm.yaml       : 本文をフロントに残す方式(既定)。Langfuse へ送らない。LiteLLM 自身の DB に利用記録だけを残す
-    #   litellm.trace.yaml : 中央の Langfuse に送る方式。langfuse_otel で中央の Langfuse へ送る(LANGFUSE_* が必要)
-    command: ["--config", "/app/config/${LITELLM_CONFIG:-litellm.yaml}", "--port", "4000"]
+    # 中央への本文転送を禁止する。旧 .env の指定も受け付けない。
+    command: ["--config", "/app/config/litellm.yaml", "--port", "4000"]
     ports:
       # 既定は localhost 限定(管理画面も同じポート)。別の機体のフロントから使う時だけ BIND_ADDR を変える
       - "${BIND_ADDR:-127.0.0.1}:${LITELLM_PORT:-4000}:4000"
@@ -56,12 +54,6 @@ services:
       ROUTE_SYS_RERANK_API_BASE: ${SERVE_RERANK_URL:-http://vllm-rerank:8000/v1}
       # vLLM を --api-key 付きで起動した時だけ .env の SERVE_API_KEY に同じ値を入れる(未設定なら EMPTY)
       ROUTE_UPSTREAM_API_KEY: ${SERVE_API_KEY:-EMPTY}
-
-      # ── 中央の Langfuse に送る方式(litellm.trace.yaml)の送り先。既定の方式では使われない ──
-      #   LANGFUSE_HOST が空だと langfuse_otel は社外の Langfuse Cloud を向くため、必ず社内の宛先を既定に置く
-      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse-web:3000}
-      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
-      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
 
       # ── 実行時に社外へ通信しない(オンプレミス)──
       LITELLM_LOCAL_MODEL_COST_MAP: "True"          # 料金表を GitHub から取らず同梱版を使う

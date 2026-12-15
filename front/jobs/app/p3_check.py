@@ -15,6 +15,7 @@ QAタスク(p0_flywheel)との狙いの違い:
   python /app/p3_check.py --optimizer gepa                # 最適化(AUTO_REGISTER=1で登録+ゲート)
 """
 import argparse
+import tracking
 import json
 import os
 import time
@@ -28,7 +29,6 @@ GEN_BASE = os.getenv("GEN_BASE", "http://gemma4:8000/v1")
 GEN_MODEL = os.getenv("GEN_MODEL", "google/gemma-4-26B-A4B-it")
 JUDGE_URL = os.getenv("JUDGE_URL", "http://gemma4:8000/v1/chat/completions")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "google/gemma-4-26B-A4B-it")
-MLFLOW_URI = os.getenv("MLFLOW_URI", "http://mlflow-server:5000")
 DATA_TRAIN = os.getenv("DATA_TRAIN", "/out/checkset/tune.jsonl")
 DATA_DEV = os.getenv("DATA_DEV", "/out/checkset/dev.jsonl")
 DATA_GOLDEN = os.getenv("DATA_GOLDEN", "/out/checkset/golden.jsonl")
@@ -164,12 +164,7 @@ def main():
                         display_progress=False, display_table=0, failure_score=0.0)
 
     import mlflow
-    mlflow.set_tracking_uri(MLFLOW_URI)
-    mlflow.set_experiment("llmops-bench-p3-check")
-    try:
-        mlflow.dspy.autolog()
-    except Exception as e:
-        print(f"[mlflow] autolog不可(続行): {e}")
+    tracking.configure(mlflow, "llmops-bench-p3-check")
 
     with mlflow.start_run(run_name=f"p3-{args.eval_only and 'eval' or args.optimizer}"):
         mlflow.log_params({"task": TASK, "gen_model": GEN_MODEL, "judge_model": JUDGE_MODEL,
@@ -211,7 +206,7 @@ def main():
 
         opt = float(getattr(evaluate(compiled), "score", 0.0))
         mlflow.log_metric("score_optimized", opt)
-        out_json = os.path.join(OUT_DIR, f"check_compiled_{args.optimizer}.json")
+        out_json = tracking.new_artifact(f"check_compiled_{args.optimizer}.json")
         compiled.save(out_json)
         mlflow.log_artifact(out_json)
         m = detailed_report(compiled, dev, "dev")
@@ -223,7 +218,7 @@ def main():
             c = reg.get_client()
             bundle = dict(task=TASK, gen_model=GEN_MODEL, judge_model=JUDGE_MODEL,
                           judge_rate=round(opt, 2), dataset="checkset-v1 dev",
-                          prompt=f"check_compiled_{args.optimizer}.json",
+                          prompt=os.path.relpath(out_json, OUT_DIR),
                           retrieval="n/a(条文は入力で付与)",
                           note=f"{args.optimizer} 自動登録(p3 check)")
             reg.register(c, TASK, bundle, prompt_path=out_json, set_as="challenger")

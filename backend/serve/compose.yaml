@@ -169,6 +169,31 @@ services:
       ${VLLM_JUDGE_ARGS:---load-format safetensors --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser gemma4 --quantization fp8 --kv-cache-dtype fp8 --max-num-batched-tokens 8192 --no-async-scheduling}
       ${VLLM_JUDGE_EXTRA_ARGS:-}
 
+  # 候補枠。専用の配信機でモデルとコミットを固定し、明示的に起動する。
+  vllm-stg:
+    <<: *vllm-common
+    profiles: ["staging"]
+    image: ${VLLM_IMAGE_STG:-${VLLM_IMAGE_CHAT}}
+    restart: "no"
+    shm_size: ${VLLM_STG_SHM_SIZE:-4g}
+    mem_limit: ${VLLM_STG_MEM_LIMIT:-32g}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${VLLM_STG_PORT:-8014}:8000"
+    networks:
+      backend:
+        aliases: [vllm-stg]
+    healthcheck:
+      <<: *vllm-health
+      start_period: ${VLLM_CHAT_HEALTH_START:-1200s}
+    command: >-
+      ${VLLM_STG_MODEL:-unset-candidate}
+      --revision ${VLLM_STG_REVISION:-unset-revision}
+      --host 0.0.0.0 --port 8000
+      --gpu-memory-utilization ${VLLM_STG_GPU_UTIL:-0.33}
+      --max-model-len ${VLLM_STG_MAX_MODEL_LEN:-16384}
+      --load-format safetensors
+      ${VLLM_STG_EXTRA_ARGS:-}
+
 networks:
   # backend の共有網(scripts/net.sh が作る)。ゲートウェイ等はこの網の別名 vllm-* で届く
   backend:

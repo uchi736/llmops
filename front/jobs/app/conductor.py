@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Conductor — フライホイールを自動で回す指揮者(v1: スケジュール駆動)。
 
-1周 = p0_flywheel.py --optimizer <task> を AUTO_REGISTER=1 で実行
+1周 = p0_flywheel.py --optimizer <task> を実行(登録は明示時だけ)
       (baseline → champion再採点 → 最適化 → challenger登録 → 昇格ゲート)
 
 トリガー設定(環境変数):
@@ -53,7 +53,7 @@ def run_cycle(reason):
         return
     for t in TASKS:
         log(f"cycle start: optimizer={t} ({reason})")
-        env = dict(os.environ, AUTO_REGISTER="1")
+        env = os.environ.copy()
         t0 = time.time()
         p = subprocess.run([sys.executable, "/app/p0_flywheel.py", "--optimizer", t],
                            env=env, capture_output=True, text=True)
@@ -74,7 +74,6 @@ HEALTH_TARGETS = {
     "embed-bge": "http://vllm-embed-bge:8000/v1/models",
     "embed-ruri": "http://vllm-embed-ruri:8000/v1/models",
     "reranker": "http://vllm-reranker:8000/v1/models",
-    "MLflow": "http://mlflow-server:5000/health",
     "Langfuse": "http://langfuse-web:3000/api/public/health",
     "LiteLLM": "http://llmops-litellm:4000/health/readiness",   # liveliness は鍵のDBを見ない固定応答。readiness は db:connected まで確かめる
     "Dify": "http://api:5001/health",   # 利用者の入口。dify_default 網に参加して見る
@@ -188,8 +187,8 @@ def run_scorer():
         n = langfuse_scorer.run_once(log=log)
         SCORER.update(last_run=datetime.datetime.now().isoformat(timespec="seconds"), last_scored=n, last_error=None)
     except Exception as e:
-        SCORER.update(last_run=datetime.datetime.now().isoformat(timespec="seconds"), last_error=str(e)[:200])
-        log(f"scorer失敗(続行): {e}")
+        SCORER.update(last_run=datetime.datetime.now().isoformat(timespec="seconds"), last_error=type(e).__name__)
+        log(f"scorer失敗(続行): {type(e).__name__}")
 
 
 def write_status(next_fire_ts=None):

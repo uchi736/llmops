@@ -4,7 +4,7 @@
 # 使い方(パッケージのルートで):
 #   scripts/stack.sh init                  網を作り、各層の .env を作る(秘密は乱数)
 #   scripts/stack.sh config [層...]        compose の設定を検証する(起動しない)
-#   scripts/stack.sh up <層...>            起動する。層: gateway ledger monitoring langfuse jobs dify
+#   scripts/stack.sh up <層...>            起動する。層: gateway ledger evaluation monitoring langfuse jobs dify
 #                                          まとめ: backend(=gateway ledger monitoring)、front(=langfuse jobs dify)
 #   scripts/stack.sh keys [フロント名]     ゲートウェイにフロントのチームと仮想キーを作る。このパッケージのフロント
 #                                          (front/jobs/.env の FRONT_NAME、無ければ front-a)の時だけ front/jobs/.env にも入れる
@@ -19,9 +19,6 @@
 #                      0 なら参加させず、各層の宛先を http://<backend の機体>:<port> にしておく(README 5 節)。
 #                      Dify はこの値を見ない。Dify の参加は front/dify/env.local の COMPOSE_FILE で決まる
 #                      (既定では plugin_daemon だけが backend 網に入る。front/dify/README.md 5 節)。
-#   GATEWAY_TRACE_NET  backend/gateway/.env に書く。1 なら gateway に compose.trace-net.yaml を重ねる
-#                      (中央の Langfuse に送る方式で、その Langfuse が同じ機体のフロント網にある時。
-#                      backend/gateway/README.md 5.7)。既定 0。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -34,8 +31,8 @@ SAME="${BACKEND_SAME_HOST:-$(envval "$ROOT/front/langfuse/.env" BACKEND_SAME_HOS
 dc() { # dc <層> <compose の引数...>
   local L="$1"; shift
   case "$L" in
-    gateway)    local o=(); [ "$(envval "$ROOT/backend/gateway/.env" GATEWAY_TRACE_NET)" = 1 ] && o=(-f backend/gateway/compose.trace-net.yaml)
-                (cd "$ROOT" && docker compose --env-file backend/gateway/.env -f backend/gateway/compose.yaml "${o[@]}" "$@") ;;
+    gateway)    (cd "$ROOT" && docker compose --env-file backend/gateway/.env -f backend/gateway/compose.yaml "$@") ;;
+    evaluation) (cd "$ROOT/backend/evaluation" && docker compose --env-file .env -f compose.yaml "$@") ;;
     ledger)     (cd "$ROOT/backend/ledger" && docker compose --env-file .env -f compose.yaml "$@") ;;
     monitoring) local o=(); [ "$(envval "$ROOT/backend/monitoring/.env" MONITORING_PROBE_FRONT)" = 1 ] && o=(-f compose.probe-front.yaml)
                 (cd "$ROOT/backend/monitoring" && docker compose --env-file .env -f compose.yaml "${o[@]}" "$@") ;;
@@ -65,9 +62,11 @@ case "$cmd" in
     "$ROOT/scripts/gen-env.sh"
     nets ;;
   config)
+    rc=0
     for L in $(expand "${@:-backend serve front}"); do
-      if dc "$L" config -q 2>/tmp/stack-config.$$; then echo "OK   $L"; else echo "NG   $L"; sed 's/^/     /' /tmp/stack-config.$$; fi
-    done; rm -f /tmp/stack-config.$$ ;;
+      if dc "$L" config -q; then echo "OK   $L"; else echo "NG   $L"; rc=1; fi
+    done
+    exit "$rc" ;;
   up)
     [ $# -gt 0 ] || { echo "層を指定する(例: scripts/stack.sh up backend)" >&2; exit 2; }
     nets
@@ -116,7 +115,7 @@ PY
       echo "Langfuse の評価器(LLM 接続)に登録するキーは $KF の GATEWAY_API_KEY_JOBS(sys-judge を使える)"
     fi ;;
   ps)
-    for L in gateway ledger monitoring serve langfuse jobs dify; do echo "== $L"; dc "$L" ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' 2>/dev/null || true; done ;;
+    for L in gateway ledger evaluation monitoring serve langfuse jobs dify; do echo "== $L"; dc "$L" ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' 2>/dev/null || true; done ;;
   check)
     # 宛先は層ごとの .env の公開アドレスとポートから作る(公開アドレスは層ごとに別に持つため)
     addr() { # addr <.env> <アドレスの変数...> : 最初に値のある変数を使う。空と 0.0.0.0 は 127.0.0.1 で問い合わせる
@@ -132,7 +131,7 @@ PY
       printf '%-12s %-4s %s\n' "$name" "$code" "$url"
     }
     chk gateway    "$ROOT/backend/gateway/.env"    LITELLM_PORT      4000 /health/liveliness BIND_ADDR
-    chk ledger     "$ROOT/backend/ledger/.env"     MLFLOW_PORT       5000 /health            BIND_ADDR
+    chk ledger     "$ROOT/backend/ledger/.env"     MLFLOW_PORT       5000 /health
     chk prometheus "$ROOT/backend/monitoring/.env" PROMETHEUS_PORT   9090 /-/ready           PROMETHEUS_BIND_ADDR
     chk grafana    "$ROOT/backend/monitoring/.env" GRAFANA_PORT      3001 /api/health        GRAFANA_BIND_ADDR BIND_ADDR
     chk langfuse   "$ROOT/front/langfuse/.env"     LANGFUSE_PORT     3000 /api/public/health BIND_ADDR

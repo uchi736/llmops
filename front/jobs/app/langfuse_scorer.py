@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Langfuseトレースの自動採点 — 根拠の有効性(grounding)版。
+"""領域内の非同期採点。収集と採点を分け、遅着と送信失敗を再処理する。"""
 
-役割: ゲートウェイ層のトレースは Langfuse の純正の評価器が採点するため、
-本scorerは**アプリ層(Dify)のRAGトレース専用**。Dify連携は旧来型ingestionで
-純正評価器が発火しない(OTel限定問題)ので、その穴をここで埋める:
-
-  新着トレース取得(public API)
-    → dataset_retrieval観測がある(=RAG)トレースだけ対象
-    → 質問+取得チャンク+回答を判定モデル(JUDGE_MODEL)へ
-    → 「回答は出典に裏付けられているか」を Scores API で書き戻し
-
-スコア名 "grounding"(1=裏付けあり/0=裏付けなし)+ comment に理由文。
-指標「根拠の有効性」(ISO/IEC 25059 の functional correctness)を測る。
-検索なしトレース(ゲートウェイ経由等)は既読マークのみ=二重採点しない。
-状態は /out/scorer_state.json。conductorの5分ループから run_once()(SCORER_ENABLED=1)。
-単体実行: python /app/langfuse_scorer.py
-"""
+import hashlib
+import trace_state
 import base64
 import json
 import os
@@ -28,7 +15,7 @@ LF_PK = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LF_SK = os.getenv("LANGFUSE_SECRET_KEY", "")
 JUDGE_URL = os.getenv("JUDGE_URL", "http://gemma4:8000/v1/chat/completions")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "google/gemma-4-26B-A4B-it")
-STATE = os.path.join(os.getenv("OUT_DIR", "/out"), "scorer_state.json")
+STATE = os.path.join(os.getenv("OUT_DIR", "/out"), "scorer.sqlite3")
 SCORE_NAME = "grounding"
 
 GROUNDING_PROMPT = """あなたは技術文書QAの監査員です。回答が「出典チャンク」の内容に裏付けられているかを検査します。
@@ -58,25 +45,40 @@ def _get(path, params=None):
 
 
 def _post(path, body):
-    req = urllib.request.Request(f"{LF_HOST}{path}", data=json.dumps(body).encode(),
-                                 headers={"Authorization": _auth(),
-                                          "Content-Type": "application/json"})
+    req = urllib.request.Request(
+        f"{LF_HOST}{path}",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": _auth(), "Content-Type": "application/json"},
+    )
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 
 
 def _judge_grounding(q, a, ctx):
-    prompt = GROUNDING_PROMPT.format(q=q[:1000], ctx=ctx[:8000], a=a[:3000])
-    body = {"model": JUDGE_MODEL, "temperature": 0, "max_tokens": 300,
-            "messages": [{"role": "user", "content": prompt}]}
-    req = urllib.request.Request(JUDGE_URL, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          # ゲートウェイ経由では仮想キーが要る(直接 vLLM でも無視されるだけ)
-                                          "Authorization": f"Bearer {os.getenv('GATEWAY_API_KEY', 'EMPTY')}"})
+    prompt = GROUNDING_PROMPT.format(q=q, ctx=ctx, a=a)
+    body = {
+        "model": JUDGE_MODEL,
+        "temperature": 0,
+        "max_tokens": 300,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    req = urllib.request.Request(
+        JUDGE_URL,
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            # ゲートウェイ経由では仮想キーが要る(直接 vLLM でも無視されるだけ)
+            "Authorization": f"Bearer {os.getenv('GATEWAY_API_KEY', 'EMPTY')}",
+        },
+    )
     with urllib.request.urlopen(req, timeout=120) as r:
         text = json.load(r)["choices"][0]["message"]["content"]
-    m = re.search(r"判定[:：]\s*(yes|no)", text, re.I)
-    ok = bool(m and m.group(1).lower() == "yes")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty judgement")
+    m = re.fullmatch(r"判定[:：]\s*(yes|no)", text.strip().splitlines()[-1], re.I)
+    if not m:
+        raise ValueError("invalid judgement")
+    ok = m.group(1).lower() == "yes"
     return ok, text.strip().replace("\n", " ")[:400]
 
 
@@ -97,89 +99,198 @@ def _extract_qa(trace):
         for m in reversed(msgs):
             if isinstance(m, dict) and m.get("role") == "user":
                 c = m.get("text") or m.get("content")
-                q = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
+                q = c if isinstance(c, str) else None
                 break
     elif isinstance(inp, str):
         q = inp
     # 回答: [{"role":"assistant","content":...}] / {"content":...} / 文字列
     if isinstance(out, list):
         for m in reversed(out):
-            if isinstance(m, dict) and m.get("content"):
-                a = m["content"] if isinstance(m["content"], str) else json.dumps(m["content"], ensure_ascii=False)
+            if isinstance(m, dict) and m.get("role", "assistant") == "assistant" and m.get("content"):
+                a = (
+                    m["content"]
+                    if isinstance(m["content"], str)
+                    else json.dumps(m["content"], ensure_ascii=False)
+                )
                 break
     elif isinstance(out, dict):
-        a = out.get("answer") or out.get("content") or out.get("text") or (
-            out.get("message", {}).get("content") if isinstance(out.get("message"), dict) else None)
-        if a is None:
-            a = json.dumps(out, ensure_ascii=False)
+        a = (
+            out.get("answer")
+            or out.get("content")
+            or out.get("text")
+            or (out.get("message", {}).get("content") if isinstance(out.get("message"), dict) else None)
+        )
     elif isinstance(out, str):
         a = out
-    return (q or None), (a or None)
+    return tuple(v.strip() if isinstance(v, str) and v.strip() else None for v in (q, a))
 
 
-def _extract_context(trace):
-    """dataset_retrieval観測から取得チャンク本文を連結して返す。無ければ None。"""
-    for o in trace.get("observations", []) or []:
-        if o.get("name") != "dataset_retrieval":
-            continue
-        out = o.get("output")
+def _context(trace):
+    meta = trace.get("metadata") or {}
+    if meta.get("retrieval_required") is False:
+        return "not_applicable", None
+    docs = meta.get("presented_documents")
+    if docs is None:
+        obs = [o for o in trace.get("observations") or [] if o.get("name") == "dataset_retrieval"]
+        if not obs and meta.get("retrieval_required") is not True:
+            return "unknown", None
+        if len(obs) != 1:
+            return "missing", None
+        out = obs[0].get("output")
         if isinstance(out, str):
             try:
                 out = json.loads(out)
-            except Exception:
-                continue
-        if not isinstance(out, dict):
-            continue
-        chunks = [d.get("page_content", "") for d in out.get("documents", [])
-                  if isinstance(d, dict) and d.get("page_content")]
-        if chunks:
-            return "\n--- chunk ---\n".join(chunks)
-    return None
+            except ValueError:
+                return "missing", None
+        docs = out.get("documents") if isinstance(out, dict) else None
+    if docs == []:
+        return "no_documents", None
+    if not isinstance(docs, list):
+        return "missing", None
+    chunks = [d.get("page_content") if isinstance(d, dict) else d for d in docs]
+    if not all(isinstance(c, str) and c.strip() for c in chunks):
+        return "missing", None
+    return "ready", "\n--- chunk ---\n".join(chunks)
+
+
+def _score(db, key, trace, remote):
+    """Return (new posts, needs another fetch). Retry the same score ID and value."""
+    sid = trace_state.score_id(*key)
+    row = db.execute("SELECT status,value FROM scores WHERE score_id=?", (sid,)).fetchone()
+    if row and row[0] in ("scored", "shadow"):
+        return 0, False
+    for score in remote:
+        if (
+            isinstance(score, dict)
+            and score.get("name") == SCORE_NAME
+            and (score.get("observationId") or "") == key[2]
+            and not (score.get("metadata") or {}).get("scoring_version")
+            and score.get("id") != sid
+        ):
+            trace_state.record(db, key, "legacy")
+            return 0, False
+        if isinstance(score, dict) and score.get("id") == sid:
+            trace_state.record(db, key, "scored", score["value"])
+            return 0, False
+    reason = ""
+    if row and row[0] == "sending":
+        value = row[1]
+    else:
+        state, ctx = _context(trace)
+        if state != "ready":
+            trace_state.record(db, key, state)
+            return 0, state in ("missing", "unknown")
+        q, a = _extract_qa(trace)
+        if not q or not a:
+            trace_state.record(db, key, "missing")
+            return 0, True
+        try:
+            ok, reason = _judge_grounding(q, a, ctx)
+            value = int(ok)
+        except Exception:
+            trace_state.record(db, key, "judge_failed")
+            return 0, True
+    if os.getenv("SCORER_WRITEBACK", "0") != "1":
+        trace_state.record(db, key, "shadow", value)
+        return 0, False
+    trace_state.record(db, key, "sending", value)
+    body = {
+        "id": sid,
+        "traceId": key[1],
+        "name": SCORE_NAME,
+        "value": value,
+        "dataType": "NUMERIC",
+        "comment": reason,
+        "metadata": {"scoring_version": key[3], "judge": JUDGE_MODEL},
+    }
+    if key[2]:
+        body["observationId"] = key[2]
+    _post("/api/public/scores", body)
+    trace_state.record(db, key, "scored", value)
+    return 1, False
 
 
 def run_once(limit=20, log=print):
     if not (LF_PK and LF_SK):
         log("[scorer] Langfuse鍵なし。スキップ")
         return 0
-    try:
-        state = json.load(open(STATE))
-    except Exception:
-        state = {"scored": []}
-    scored = set(state["scored"])
-
-    traces = _get("/api/public/traces", {"limit": limit, "orderBy": "timestamp.desc"}).get("data", [])
-    n_new = 0
-    for t in traces:
-        tid = t["id"]
-        if tid in scored:
-            continue
-        # trace一覧はinput/output/observationsが省略されるので個別取得
-        full = _get(f"/api/public/traces/{tid}")
-        ctx = _extract_context(full)
-        if not ctx:
-            scored.add(tid)          # RAGトレース以外は対象外(純正評価器の縄張り)
-            continue
-        q, a = _extract_qa(full)
-        if not q or not a:
-            scored.add(tid)
-            continue
-        try:
-            ok, reason = _judge_grounding(q, a, ctx)
-        except Exception as e:
-            log(f"[scorer] judge失敗 {tid[:8]}: {type(e).__name__}")
-            continue                 # 次周で再試行
-        _post("/api/public/scores", {"traceId": tid, "name": SCORE_NAME,
-                                     "value": 1 if ok else 0, "dataType": "NUMERIC",
-                                     "comment": reason})
-        scored.add(tid)
-        n_new += 1
-        log(f"[scorer] {tid[:8]} grounding {'○' if ok else '✕'} {reason[:60]}")
-    state["scored"] = list(scored)[-2000:]
-    with open(STATE, "w") as f:
-        json.dump(state, f)
-    if n_new:
-        log(f"[scorer] {n_new}件採点")
-    return n_new
+    project = hashlib.sha256((LF_HOST + "/" + LF_PK).encode()).hexdigest()
+    version = hashlib.sha256(
+        json.dumps(
+            [
+                GROUNDING_PROMPT,
+                JUDGE_MODEL,
+                os.getenv("SCORER_VERSION", "1"),
+                os.getenv("SCORER_WRITEBACK", "0"),
+            ]
+        ).encode()
+    ).hexdigest()
+    total = 0
+    with trace_state.inbox(STATE) as db:
+        trace_state.collect(
+            db,
+            project,
+            version,
+            _get,
+            limit,
+            int(os.getenv("SCORER_OVERLAP_SECONDS", "900")),
+            int(os.getenv("SCORER_LOOKBACK_SECONDS", "3600")),
+        )
+        pending = db.execute(
+            """SELECT trace FROM queue WHERE project=? AND version=?
+                             ORDER BY rowid LIMIT ?""",
+            (project, version, int(os.getenv("SCORER_BATCH", "200"))),
+        ).fetchall()
+        for (tid,) in pending:
+            try:
+                full = _get("/api/public/traces/" + urllib.parse.quote(tid, safe=""))
+                meta = full.get("metadata") or {}
+                excluded = {
+                    "experiment",
+                    "evaluation",
+                    "development",
+                    "monitoring",
+                    "caller:bench",
+                    "caller:probe",
+                    "offline-eval",
+                    "scorer",
+                }
+                labels = set(full.get("tags") or []) | {
+                    full.get("environment"),
+                    full.get("userId"),
+                    meta.get("origin"),
+                    meta.get("caller"),
+                }
+                retry = False
+                if not labels & excluded and not meta.get("dify_message_id"):
+                    nodes = [
+                        o
+                        for o in full.get("observations") or []
+                        if (o.get("metadata") or {}).get("evaluation_node") is True
+                    ]
+                    for node in nodes or [full]:
+                        key = (project, tid, node["id"] if nodes else "", version)
+                        added, again = _score(db, key, node, full.get("scores") or [])
+                        total += added
+                        retry |= again
+            except Exception as exc:
+                log("[scorer] retry " + type(exc).__name__)
+                retry = True
+            with db:
+                args = (project, tid, version)
+                if retry:
+                    # Rotate to the tail so a burst of new arrivals cannot starve old retries.
+                    db.execute(
+                        """INSERT OR REPLACE INTO queue(project,trace,version,attempt)
+                        SELECT project,trace,version,attempt+1 FROM queue
+                        WHERE project=? AND trace=? AND version=?""",
+                        args,
+                    )
+                else:
+                    db.execute("INSERT OR IGNORE INTO finished VALUES(?,?,?)", args)
+                    db.execute("DELETE FROM queue WHERE project=? AND trace=? AND version=?", args)
+        log("[scorer] " + json.dumps(trace_state.summary(db, project, version)))
+    return total
 
 
 if __name__ == "__main__":

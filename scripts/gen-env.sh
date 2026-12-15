@@ -15,7 +15,7 @@ set -euo pipefail
 umask 077   # この中で作るファイル(.env・env.local・一時ファイル)は本人だけが読める権限で作る
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 declare -A DIR=(
-  [gateway]=backend/gateway [ledger]=backend/ledger [monitoring]=backend/monitoring [serve]=backend/serve
+  [gateway]=backend/gateway [ledger]=backend/ledger [evaluation]=backend/evaluation [monitoring]=backend/monitoring [serve]=backend/serve
   [langfuse]=front/langfuse [jobs]=front/jobs [dify]=front/dify
 )
 LAYERS=("$@")

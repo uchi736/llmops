@@ -306,3 +306,7 @@ install -m 600 env.local.example env.local
 ## 13. ライセンス
 
 - `fetch-upstream.sh` で取得する上流のファイルと、`local/ssrf_proxy/` の 3 ファイル(上流 1.17.1 の設定を写して手直しした物。変更点は各ファイルの冒頭に書いてある)は、Dify のライセンス(Dify Open Source License)に従う。上流のリポジトリ: https://github.com/langgenius/dify
+
+## 共通モデル評価用の観測
+
+アプリ・ノードごとに、展開後の生成入力と実際に提示した文書を領域内で照合する。検索が不要な分岐は `metadata.retrieval_required=false`、提示文書は `metadata.presented_documents`、観測単位で採点する生成ノードは `metadata.evaluation_node=true` を使う。正式比較用の `metadata.evaluation_input` は[運用手順](../../docs/model-switch-runbook.md)の第3節を参照。標準トレースから取得できない入力はアプリ側で補う。利用者の発話内のタグから推定しない。

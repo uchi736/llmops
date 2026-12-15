@@ -5,7 +5,7 @@
 - **最適化と評価は各フロントで回す。** 記録と評価セットを持つ Langfuse がフロントごとにあり、評価セットは利用部門ごとのデータだからである。
   このディレクトリは利用部門ごとのフロントに 1 式置く(front/langfuse・front/dify と同じフロント網 `FRONT_NET` に参加する)。
 - **判定モデルと GPU は共通の層(backend)が提供する。** このジョブは GPU を使わない。生成・判定はゲートウェイ(LiteLLM)の
-  論理名(生成 `llm-std`、判定 `sys-judge`)で呼び、埋め込み・リランカーは backend の vLLM を直接呼ぶ。台帳は backend の MLflow。
+  論理名(生成 `llm-std`、判定 `sys-judge`)で呼び、埋め込み・リランカーは backend の vLLM を直接呼ぶ。実験台帳はフロント内の SQLite。
 - **評価セットはパッケージに入れない。** `EVALSET_DIR` / `DATA_DIR` / `OUT_DIR` でホストのディレクトリを渡す(このディレクトリの
   `evalsets/` `data/` `out/` が既定。git には入らない)。
 
@@ -69,11 +69,11 @@ docker run --rm --memory=1g --network none --entrypoint python llmops-jobs:1 -c 
 cd front/jobs
 # 同じ機体に backend がある時
 docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml -f compose.backend-net.yaml up -d trigger
-# 別の機体の backend につなぐ時(.env の GATEWAY_URL / MLFLOW_URI / EMBED_RURI / RERANK_EP を http://<backend の機体>:<公開ポート> にする)
+# 別の機体の backend につなぐ時(.env の GATEWAY_URL / EMBED_RURI / RERANK_EP を http://<backend の機体>:<公開ポート> にする)
 docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml up -d trigger
 ```
 
-別の機体の backend につなぐ時は、backend 側で LiteLLM(4000)・MLflow(5000)、検索の最適化を使うなら vLLM の埋め込み(8003)・
+別の機体の backend につなぐ時は、backend 側で LiteLLM(4000)、検索の最適化を使うなら vLLM の埋め込み(8003)・
 リランカー(8006)を、その機体のアドレスで公開してもらう(backend の `BIND_ADDR`)。
 
 ### 3. 確認
@@ -85,7 +85,7 @@ docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml logs 
 # 受け口の死活(フロント網の中から)
 docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml exec trigger \
   python -c "import urllib.request; print(urllib.request.urlopen('http://jobs-trigger/health').read().decode())"
-# 台帳に届くか
+# 領域内の台帳を確認
 docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml -f compose.backend-net.yaml run --rm registry status
 ```
 
@@ -98,8 +98,8 @@ docker compose --env-file ../langfuse/.env --env-file .env -f compose.yaml -f co
 # プロンプト最適化(GEPA)。登録と昇格ゲートまで(差の下限は PROMOTE_MIN_DELTA、既定 5)
 $C run --rm -e AUTO_REGISTER=1 optimize --optimizer gepa --gepa-budget 250
 # 今の champion のプロンプトを採点するだけ(dev と golden)
-$C run --rm optimize --eval-only /out/compiled_gepa.json
-# 検索設定の最適化(結果は out/p2_pareto_<study>.json と MLflow)
+$C run --rm optimize --eval-only "/out/apps/$FRONT_NAME/$APP_ID/$NODE_ID/runs/$RUN_ID/compiled_gepa.json"
+# 検索設定の最適化(結果は 実行版ごとの p2_pareto_<study>.json と領域内の MLflow)
 $C run --rm optuna --trials 60 --study rag-stage1
 # Dify アプリのオフライン評価(まず --dry-run で流す先のアプリと質問を確かめる)
 $C run --rm dify-eval --dataset "<データセット名>" --limit 3 --dry-run
@@ -143,22 +143,7 @@ Dockerfile と compose.yaml の両方に入れてある。導入時のみ外部�
 4. **判定モデルを替えたら、champion を今の判定モデルで採点し直してから比べる**(optimize が自動で行う)。ただし自動で採点し直すのは、
    champion のタグ gen_model と retrieval が今のジョブの設定(`GEN_MODEL`・`RETRIEVAL`。空なら `baked-top3`)と同じで、
    タグ prompt のファイルが `OUT_DIR` にある時だけである。素のプロンプト(baseline-signature)の champion は読み込むファイルが無いので採点し直されない。
-   既存の台帳から引き継いだ champion は、この条件に当たらないことがある。例えば gen_model が実体名(`google/gemma-4-26B-A4B-it`)、
-   prompt が baseline-signature、retrieval が ruri・bm25 の検索設定の版である。この時 optimize は採点し直さず、引き継ぎ元で測った
-   judge_rate と、今のセットと判定モデルで測った challenger の点を比べる。最初の optimize の前に、次のどちらかを行う。
-   - 今のセットと判定モデルで champion を採点し、その値を champion の版のタグに書く。採点は下の 1 行目で行う(4 節の `$C` を使う。
-     `RETRIEVAL` は champion のタグ retrieval の値にする。`corpus.jsonl` と、埋め込み `EMBED_RURI` に届くことが要る)。
-     `--eval-only` の引数は、タグ prompt が baseline-signature なら `baseline`、ファイルなら `/out/<そのファイル名>` にする。
-     `--eval-only` は MLflow の run に `eval_only_dev` を残すだけで、版のタグは書き換えない。ログの `[eval-only] dev judge_rate = <値>` の値を
-     小数 2 桁に丸め、2 行目で champion の版の `judge_rate` に、今の `JUDGE_MODEL` を `judge_model` に書く(MLflow の画面で版のタグを直してもよい)。
-     `<版>` は `registry status` で `@champion` の付いた版の番号である。
-
-     ```bash
-     # 例: タグ prompt が baseline-signature、retrieval が ruri・bm25 の champion
-     $C run --rm -e RETRIEVAL='{"emb":"ruri","mode":"bm25","use_rerank":false,"top_k":4,"ctx_n":4}' optimize --eval-only baseline
-     $C run --rm --entrypoint python registry -c "import os; from mlflow import MlflowClient; c = MlflowClient(os.environ['MLFLOW_URI']); c.set_model_version_tag(os.environ.get('REGISTRY_MODEL', 'qa'), '<版>', 'judge_rate', '<dev の値>'); c.set_model_version_tag(os.environ.get('REGISTRY_MODEL', 'qa'), '<版>', 'judge_model', os.environ['JUDGE_MODEL'])"
-     ```
-   - この採点を行わず、新しいフロントで測った版を champion に付け直す(MLflow の画面か `MlflowClient.set_registered_model_alias`)。
+   旧台帳は変更しない。引き継ぎが必要な時は対象アプリの成果物を点検し、領域内で再採点して登録する。
 5. **gemma は並列の要求でハングすることがある(既知の不具合)。** 受け口は同時に 1 本だけ流し、dify-eval は 1 問ずつ直列に流す(変えない)。
 6. **ゲートウェイの上限(rpm / tpm)で 429 が返る。** dify-eval は 70 秒待って 3 回まで送り直す(`DIFY_RATE_LIMIT_WAIT` / `DIFY_RATE_LIMIT_RETRIES`)。
    評価用のキーは上限の緩いチームに置く。
@@ -168,17 +153,17 @@ Dockerfile と compose.yaml の両方に入れてある。導入時のみ外部�
    judge_model)は `llm-std` / `sys-judge` になり、実体のどのモデルで測ったかは台帳に残らない。champion の再採点は「gen_model が同じ」
    ことを条件にするため、共通の層が `llm-std` の中身を替えても同じ物として再採点が走る(採点は今の中身で行うので比較は公平)。
    実体のモデル名を台帳に残したい時は、その回だけ `-e GEN_MODEL=<実体名> -e GEN_BASE=http://vllm-chat:8000/v1` で直接呼ぶ。
-9. **`registry sync-litellm` はパッケージでは使わない。** champion の gen_model(実体名)を見て LiteLLM の設定の AUTO-SYNC 区画を書き換える。
-   gen_model が論理名(`llm-std`)の版では対応表 `REGISTRY_BACKENDS` に無く止まる。compose もその設定を渡さない。
-   送り先の切替は backend/ledger/README.md の「昇格とゲートウェイへの反映」による。
-10. **最適化の LLM 呼び出しは Langfuse に記録されない。** p0_flywheel.py / p3_check.py は litellm の `langfuse` コールバックを使うが、
-    litellm 1.105.1 はこれに langfuse 4.7 以上 5 未満を要求し、5.0.2 では黙って何も送らない。最適化の記録は MLflow
-    (`mlflow.dspy.autolog`)で見る。
+9. **アプリの昇格は領域内に限る。** `registry promote` に共通経路を変更する機能はない。
+10. **実験の記録先**　DSPy の自動記録を無効にし、最適化コードが明示した成果物と指標は領域内で管理する。
 11. **make_evalset.py は既存の問題(`LEGACY_QA`、既定 /data/qa_legacy.jsonl)を前提にしている。** 無いと止まる。
     新しい利用部門の評価セットは、先に既存の問題を用意するか、別の手段で作って tune / dev / golden に分ける。
 12. **MLflow の実験名と台帳のモデル名は環境変数で決める**(`MLFLOW_EXPERIMENT` 既定 `llmops-p0-qa`、`REGISTRY_MODEL` 既定 `qa`、`REGISTRY_CHECK_MODEL` 既定 `check`)。既存の台帳を引き継いだ時は、引き継ぎ元の名前を `.env` に書く。
-    MLflow は共通の層に 1 つなので、複数のフロントが optimize を回すと同じ台帳のモデル(champion)を取り合う。複数のフロントで使う前に
-    名前を環境変数にする改修が要る(未対応)。
+
+## 共通モデルの評価
+
+- `FRONT_NAME`、`APP_ID`、`NODE_ID` を指定する。`OUT_DIR/apps/<領域>/<アプリ>/<ノード>/` に `tracking.db`、`artifacts/` と `runs/<実行ID>/` を保存する。既存の `MLFLOW_URI` は使わない。`AUTO_REGISTER` の既定は 0。
+- 採点は `SCORER_WRITEBACK=0` で試行し、`OUT_DIR/scorer.sqlite3` に状態を保存する。旧 JSON は保持する。旧スコアは `legacy` として除外し、採点条件を変えたら `SCORER_VERSION` も更新する。送信を有効化する際は対象期間と再採点の扱いを確認する。
+- `evaluate` は明示実行するジョブ。`out/evaluation/` に領域内のファイル、`secrets/evaluation/` に証明書とトークンを置く。ビルドし直した後に[評価と切替の手順](../../docs/model-switch-runbook.md)に沿って実行する。
 
 ## 複数フロント
 
@@ -195,7 +180,7 @@ Dockerfile と compose.yaml の両方に入れてある。導入時のみ外部�
 | `run` で `pull access denied for llmops-jobs` | イメージを作っていない | `docker compose ... build trigger`(同じイメージを全サービスで使う) |
 | ジョブのログに `401` / `Authentication Error` | `GATEWAY_API_KEY` が空(EMPTY が送られている)か、論理名を使う権限が無いキー | 共通の層の管理者から仮想キーを受け取り `.env` に入れる |
 | `404` / `model not found`(llm-std / sys-judge) | ゲートウェイにその論理名が無い | backend/gateway の論理名の表を確認。`GEN_MODEL` / `JUDGE_MODEL` を合わせる |
-| `Name or service not known: litellm` / `mlflow` | 重ね合わせ(compose.backend-net.yaml)を付けていない、または backend が別の機体 | 同じ機体なら `-f compose.backend-net.yaml` を付ける。別の機体なら `.env` の URL を機体のアドレスにする |
+| `Name or service not known: litellm` | 重ね合わせ(compose.backend-net.yaml)を付けていない、または backend が別の機体 | 同じ機体なら `-f compose.backend-net.yaml` を付ける。別の機体なら `.env` の URL を機体のアドレスにする |
 | `Name or service not known: langfuse-web` / `dify-api` | フロント網の名前が層ごとに違う | 3 つの層の `.env` の `FRONT_NET` をそろえる |
 | リモート実験が 503「回答モデルが応答しない」 | `GEN_HEALTH_URL`(既定はゲートウェイの /health/readiness)に届かない | ゲートウェイの死活を確認。同じ機体なら `GEN_HEALTH_URL=http://vllm-chat:8000/v1/models` でもよい |
 | リモート実験が 503「Dify に到達できない、または API キーが無い」 | `DIFY_API_KEY` が空・違う、または Dify の api がフロント網にいない | Dify のアプリの API キーを確認。`DIFY_BASE=http://dify-api:5001/v1` に届くか確認 |

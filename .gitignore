@@ -31,3 +31,9 @@ backend/serve/models/
 
 # 死活監視の規則(render-targets.sh が作る)
 backend/monitoring/prometheus/rules/*.yml
+
+# 本社の集計台帳と領域で生成するファイル
+/backend/evaluation/state/
+/front/jobs/out/
+/front/jobs/evalsets/
+/front/jobs/data/

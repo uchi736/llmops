@@ -31,8 +31,11 @@ x-jobs-env: &jobs-env
   RERANK_EP: ${RERANK_EP:-http://vllm-rerank:8000/v1/rerank}
   RERANK_MODEL: ${RERANK_MODEL:-cl-nagoya/ruri-v3-reranker-310m}
   # ── 台帳(MLflow) ──
-  MLFLOW_URI: ${MLFLOW_URI:-http://mlflow:5000}
-  # AUTO_REGISTER=1 の自動登録の後に通す昇格ゲートの差の下限(backend/ledger の手順の --min-delta と同じ値にする)
+  FRONT_NAME: ${FRONT_NAME:-front-a}
+  APP_ID: ${APP_ID:-default}
+  NODE_ID: ${NODE_ID:-default}
+  AUTO_REGISTER: ${AUTO_REGISTER:-0}
+  # 領域内のアプリ昇格にだけ使用
   PROMOTE_MIN_DELTA: ${PROMOTE_MIN_DELTA:-5}
   # ── 記録(このフロントの Langfuse)。鍵は front/langfuse の初期化の鍵と同じ値 ──
   #   LANGFUSE_BASE_URL と LANGFUSE_HOST の両方に入れる(SDK 5.x は BASE_URL が正、HOST は旧名。
@@ -92,6 +95,11 @@ services:
       # 起動前の確認先(回答の経路が生きているか)。既定はゲートウェイ。同じ機体なら http://vllm-chat:8000/v1/models でも可
       REMOTE_TRIGGER_GEN_HEALTH: ${GEN_HEALTH_URL:-${GATEWAY_URL:-http://litellm:4000}/health/readiness}
       SCORER_ENABLED: ${SCORER_ENABLED:-1}
+      SCORER_WRITEBACK: ${SCORER_WRITEBACK:-0}
+      SCORER_VERSION: ${SCORER_VERSION:-1}
+      SCORER_LOOKBACK_SECONDS: ${SCORER_LOOKBACK_SECONDS:-3600}
+      SCORER_OVERLAP_SECONDS: ${SCORER_OVERLAP_SECONDS:-900}
+      SCORER_BATCH: ${SCORER_BATCH:-200}
       STATUS_ENABLED: "0"   # ダッシュボード用の status.json は書かない(README の注意 7)
     env_file:
       # Dify のアプリを複数使う時の API キー(DIFY_API_KEY_<名前>=...)。無くてもよい
@@ -158,8 +166,27 @@ services:
     command: ["status"]
     environment:
       <<: *jobs-env
-      # sync-litellm はパッケージでは使わないため、その設定(REGISTRY_BACKENDS 等)は渡さない(README の注意 9)
     mem_limit: ${JOBS_REGISTRY_MEM_LIMIT:-1g}
+    logging: *default-logging
+
+  # 随時実行。Langfuse・Dify・MLflow の鍵は受け取らない。
+  evaluate:
+    <<: *jobs-common
+    profiles: [evaluation]
+    entrypoint: ["python"]
+    command: ["/app/eval_client.py", "--help"]
+    user: "${EVAL_UID:-1000}:${EVAL_GID:-1000}"
+    environment:
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-EMPTY}
+      GEN_BASE: ${GEN_BASE:-${GATEWAY_URL:-http://litellm:4000}/v1}
+      EVAL_HQ: ${EVAL_HQ:-}
+      EVAL_CA: ${EVAL_CA-/run/eval/ca.crt}
+      EVAL_TOKEN_FILE: /run/eval/token
+      OUT_DIR: /out
+    volumes:
+      - ${OUT_DIR:-./out}/evaluation:/out/evaluation
+      - ./secrets/evaluation:/run/eval:ro
+    mem_limit: ${JOBS_EVAL_MEM_LIMIT:-1g}
     logging: *default-logging
 
 networks:
